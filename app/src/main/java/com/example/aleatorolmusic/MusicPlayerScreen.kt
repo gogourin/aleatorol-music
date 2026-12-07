@@ -246,12 +246,21 @@ fun MusicPlayerScreen() {
             )
         }
 
+        // モード3(検索)も同じ。今は再生バッグ語の仮の画面(BagTestScreen)で、
+        // 他のモードへ移っても、書きかけの式を失わないように組み立てたまま残す
+        HiddenWhen(hidden = mode != AppMode.Search) {
+            SearchModeContent(
+                topPad = menuRowHeight,   // 上のバーに隠れない高さ
+                bottomPad = pr * 7        // 真ん中の再生ボタンより上
+            )
+        }
+
         // モード1~5の内容: そのモードのときだけ表示する。
         when (mode) {
             AppMode.Normal -> Unit // 上で表示済み
             AppMode.Playlist -> PlaylistModeContent()
             AppMode.Register -> Unit // 上で表示済み
-            AppMode.Search -> SearchModeContent()
+            AppMode.Search -> Unit // 上で表示済み
             AppMode.AddInfo -> Unit // 上で表示済み
             AppMode.Dangerous -> DangerousModeContent(
                 topPad = menuRowHeight,   // メニューを開いても隠れない高さ
@@ -701,11 +710,13 @@ private fun RegisterModeContent(topPad: Dp, bottomPad: Dp, active: Boolean) {
     }
 }
 
-/** モード3(検索)のコンテンツ。 */
+/** モード3(検索)のコンテンツ。今は再生バッグ語の仮の画面(前提書の X1・X2)。
+ *  本物の検索モード(Q1)を作るときに置き換える */
 @Composable
-private fun SearchModeContent() {
-    // TODO: 検索の内容をここに書く。
-    NotMadeYet()
+private fun SearchModeContent(topPad: Dp, bottomPad: Dp) {
+    CompositionLocalProvider(LocalContentColor provides AppColors.White) {
+        BagTestScreen(PaddingValues(top = topPad, bottom = bottomPad))
+    }
 }
 
 /** モード4(登録済み楽曲の情報追加)のコンテンツ。今は確認機能がモード全体を使う。

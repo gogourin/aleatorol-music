@@ -1,4 +1,5 @@
 # GitHub のサーバーでアプリ(デバッグ版 APK)をビルドする設定。
+# テスト(app/src/test)も動かす。
 # 動くタイミング: main に変更が入ったとき / プルリクエストのとき / Actions タブの「Run workflow」ボタン
 # できた APK は、Actions タブで実行結果を開き、下の「Artifacts」からダウンロードできる。
 name: Build
@@ -28,9 +29,19 @@ jobs:
       - name: デバッグ版 APK をビルドする
         run: ./gradlew assembleDebug --stacktrace
 
-      - name: APK をダウンロードできるようにする
+      - name: APK をダウンロードできるようにする(テストより先に。テストが落ちても APK は取れる)
         uses: actions/upload-artifact@v6
         with:
           name: aleatorol-music-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+
+      - name: テストを動かす(再生バッグ語など)
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: テストの結果を残す(失敗したときに見る)
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: test-report
+          path: app/build/reports/tests/

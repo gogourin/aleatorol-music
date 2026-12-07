@@ -1,0 +1,245 @@
+package com.example.aleatorolmusic
+/*
+曲の登録(1曲ずつ)と、置き場の後始末。
+
+【登録の流れ】(registerSong)  ← 修正画面の「保存」から呼ばれる
+  0. 画面を開いたとき(buildRegisterRequest): ファイル名とタグから、入力欄の初期値を作る。ファイルは触らない
+  1. 保存を押したら、まず重い作業(タグの剥ぎ取り)を済ませる。結果は置き場の「.tmp-…」に書く(DBはまだ触らない)
+  2. 1回のトランザクションの中で:
+       曲を追加(IDが決まる) → 作者・コンテンツ・歌詞などを保存 → ファイル名を作る →
+       tmp を本来の名前に変える(または、剥ぎ取り不要ならそのまま移す) → 入力の元ファイルを消す →
+       filePath と長さを書く
+     途中で失敗したらDBは巻き戻る。ファイルも、できるだけ入力フォルダに戻す
+  3. 保存の前に落ちたら、DBにも置き場にも何も残らない(入力フォルダのファイルはそのまま)
+
+【置き場の後始末】(recoverOrphans)
+  保存の瞬間に落ちると、ファイルは置き場にあるのに、DBに曲の行が無いことがある。
+  置き場の全ファイルと song.filePath を突き合わせて、DBに無いものを入力フォルダへ戻す。
+  「.tmp-」で始まる中途半端なファイルは消す。登録モードを開いたときに実行する。
+
+置き場のファイル名: 楽曲ID.曲名.表示作者.コンテンツ代表名.…(作り方は FileMover.kt の buildLibraryStem)
+*/
+import android.content.Context
+import androidx.room.withTransaction
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
+import java.io.IOException
+import kotlin.math.roundToLong
+
+// 「いま登録しようとしている1曲」の情報(修正画面に渡す)
+class RegisterRequest(
+    val dirs: StorageDirs,
+    val source: File,                    // 入力フォルダの中の音声ファイル
+    val draft: Song,                     // 初期値を入れた「まだDBに無い曲」(id = 0)
+    val initialAuthors: List<AuthorRow>, // 作者行の初期値(読み取れたものだけ)
+    val contentNames: List<String>,      // ファイル名から読めたコンテンツ名(コンテンツ行の初期値になる)
+    val stripTags: Boolean,              // タグ・ジャケットを剥ぎ取るか(設定。初期値 true)
+    val aacBitrateKbps: Int              // wav / flac を m4a に変換するときのビットレート(設定。初期値 128)
+)
+
+// 登録と後始末が同時に動かないようにする鍵(登録の途中のファイルを、後始末が「孤児」と間違えないように)
+val libraryLock = Mutex()
+
+// ---------- 画面を開くときの初期値づくり ----------
+// ファイル名の終わりの「 (2)」「 (1)」は、曲の情報ではない
+// (入力フォルダへ移すとき、同名を避けるために付けたもの。ブラウザなどが付けることもある)ので、外して読む。
+// 外さないと、「曲名■作者 (2)」の作者が「作者 (2)」になってしまう
+private val DUPLICATE_NAME_SUFFIX = Regex("\\s*\\(\\d{1,3}\\)$")
+
+fun nameForParsing(fileName: String): String {
+    val (stem, ext) = splitExtension(fileName)
+    return stem.replace(DUPLICATE_NAME_SUFFIX, "") + ext
+}
+
+// 優先順位: ファイル名が「曲名\コンテンツ■作者」の形で正しく読めたら、それ。読めなければ、タグの曲名・アーティスト。
+// 作者行・コンテンツ行は、読めたものを1行ずつ入れておく(紐づけは、画面の🔍でユーザーが行う。不要なら消してよい)
+// ファイルを読むので、IOスレッドで呼ぶこと
+fun buildRegisterRequest(context: Context, dirs: StorageDirs, file: File): RegisterRequest {
+    val parsed = parseFileName(nameForParsing(file.name))
+    val tags = readTagInfo(file)
+
+    val title: String
+    val displayAuthor: String
+    val isCover: Boolean
+    val authors = mutableListOf<AuthorRow>()
+
+    if (!parsed.needsCheck) {
+        title = parsed.title
+        displayAuthor = parsed.displayAuthor
+        isCover = parsed.isCover
+        for (a in parsed.authors) {
+            if (!isBlankName(a.name)) {
+                authors += emptyAuthorRow(authors.size + 1L).copy(roles = listOf(a.role), name = a.name)
+            }
+        }
+    } else {
+        title = tags.title ?: parsed.title
+        displayAuthor = tags.artist ?: ""
+        isCover = false
+        if (tags.artist != null) {
+            authors += emptyAuthorRow(1L).copy(roles = listOf("作者"), name = tags.artist)
+        }
+    }
+    if (authors.isEmpty()) authors += emptyAuthorRow(1L)
+
+    return RegisterRequest(
+        dirs = dirs,
+        source = file,
+        draft = Song(title = title, displayAuthor = displayAuthor, isCover = isCover),
+        initialAuthors = authors,
+        contentNames = if (!parsed.needsCheck) parsed.contents else emptyList(),
+        stripTags = loadStripArtwork(context),
+        aacBitrateKbps = loadAacBitrateKbps(context)
+    )
+}
+
+// コンテンツ行の初期値(ファイル名から読めたコンテンツ名)。
+// すでに登録されているコンテンツと名前が(正規化して)ちょうど1つ一致するものは、その場で紐づけておく。
+// 一致が無い・複数ある名前は、紐づけずに入れておく(🔍でユーザーが選ぶ)。
+// 関連性(所属の仕方)は決められないので、未選択のままにする(選ぶまで保存できない)
+fun initialContentRows(names: List<String>, index: ContentIndex): List<AuthorRow> {
+    val rows = mutableListOf<AuthorRow>()
+    val seen = HashSet<String>()
+    for (n in names) {
+        if (isBlankName(n)) continue
+        val norm = normalizeName(n)
+        if (!seen.add(norm)) continue
+        var row = emptyAuthorRow(rows.size + 1L).copy(name = n.trim())
+        val holders = index.holdersOf(norm).distinct()
+        if (holders.size == 1) row = row.linkedTo(index.candidateOf(holders.first()))
+        rows += row
+    }
+    return rows
+}
+
+// ---------- 登録 ----------
+// 失敗したら例外(画面側で表示する)。DBもファイルも、できるだけ元に戻る
+suspend fun registerSong(
+    db: AppDatabase,
+    req: RegisterRequest,
+    form: SongForm,
+    confidence: Double,
+    nowMillis: Long
+) {
+    libraryLock.withLock {
+        val dirs = req.dirs
+        val src = req.source
+        if (!src.isFile) throw IOException("入力フォルダのファイルが見つかりません")
+        val ext = src.extension.lowercase()
+        if (ext !in IMPORTABLE_EXTENSIONS) throw IOException("この形式は登録できません: .$ext")
+        dirs.ensureFolders()?.let { throw IOException(it) }
+
+        // wav / flac は m4a(AAC)に変換して保存する。変換前のファイルは、成功したら捨てる
+        val convert = ext == "wav" || ext == "flac"
+        val finalExt = if (convert) "m4a" else ext
+
+        // ① 重い作業(変換・タグの剥ぎ取り)は、DBを止めないよう、トランザクションの外で先に済ませる
+        val tmp = File(dirs.librarySongs, ".tmp-${System.nanoTime()}")
+        val rewritten: Boolean = try {
+            if (convert) {
+                transcodeToM4a(src, tmp, req.aacBitrateKbps)
+                true
+            } else {
+                req.stripTags && stripTagsToTemp(src, ext, tmp)
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+        val duration = readDurationSec(if (rewritten) tmp else src)
+
+        // ② DBとファイルの確定
+        var dest: File? = null      // 置き場に出来上がったファイル
+        var srcGone = false         // 入力の元ファイルが無くなったか
+        try {
+            db.withTransaction {
+                val songDao = db.songDao()
+                val c = confidence.coerceIn(0.0, 1.0)
+                val lyrics = form.lyricsSave()
+                val base = req.draft.copy(
+                    id = 0,
+                    title = if (form.title.isBlank()) "" else form.title,
+                    displayAuthor = if (form.displayAuthor.isBlank()) "" else form.displayAuthor,
+                    isCover = form.isCover,
+                    songness = form.songness,
+                    lyricsStatus = lyrics.status,
+                    lyricsFromSongId = lyrics.fromSongId,
+                    bpm = form.bpm.valueForSave(),
+                    minBpm = form.minBpm.valueForSave(),
+                    maxBpm = form.maxBpm.valueForSave(),
+                    lastCheckedAt = (nowMillis * c).roundToLong(),
+                    durationSec = duration
+                )
+                val id = songDao.insert(base)
+                if (id <= 0L) throw IllegalStateException("曲を追加できませんでした")
+                saveSongDetails(db, id, form, lyrics.body)
+
+                // ファイル名: 保存した内容から作る。同じコンテンツが複数の関わり方をしていても1回だけ
+                val contentDao = db.contentDao()
+                val contentNames = contentDao.linksOfSong(id)
+                    .map { it.contentId }.distinct().sorted()
+                    .mapNotNull { contentDao.displayName(it) }
+                val dotExt = ".$finalExt"
+                val stem = buildLibraryStem(id, base.title, base.displayAuthor, contentNames, dotExt)
+                val target = File(dirs.librarySongs, availableName(dirs.librarySongs, stem, dotExt))
+
+                if (rewritten) {
+                    if (!tmp.renameTo(target)) throw IOException("置き場へ移せませんでした")
+                    dest = target
+                    if (!src.delete()) throw IOException("入力フォルダの元のファイルを消せませんでした")
+                    srcGone = true
+                } else {
+                    moveFileTo(src, target)   // 加工しない場合は、同じ記憶装置なら名前の付け替えだけ
+                    dest = target
+                    srcGone = true
+                }
+
+                val relative = dirs.toRelativePath(target)
+                    ?: throw IllegalStateException("置き場のファイルの場所を記録できません")
+                songDao.update(base.copy(id = id, filePath = relative))
+            }
+        } catch (e: Exception) {
+            // DBは巻き戻っている。ファイルも元に戻す(戻せなかったら、次回の後始末が拾う)
+            tmp.delete()
+            val d = dest
+            if (d != null && d.exists()) {
+                if (srcGone) {
+                    try {
+                        moveFileTo(d, src)
+                    } catch (e2: Exception) {
+                        // 置き場に残る → recoverOrphans が入力フォルダへ戻す
+                    }
+                } else {
+                    d.delete()
+                }
+            }
+            throw e
+        }
+    }
+}
+
+// ---------- 置き場の後始末 ----------
+// DBに曲の行が無いのに置き場にあるファイル(保存の瞬間に落ちたときなど)を入力フォルダへ戻す。
+// 「.tmp-」で始まる中途半端なファイルは消す。戻した数を返す。IOスレッドで呼ぶこと
+suspend fun recoverOrphans(db: AppDatabase, dirs: StorageDirs): Int = libraryLock.withLock {
+    val known = db.songDao().allFilePaths().toHashSet()
+    var recovered = 0
+    val files = dirs.librarySongs.walkTopDown().filter { it.isFile }.toList()
+    for (f in files) {
+        if (f.name.startsWith(".tmp-")) {
+            f.delete()
+            continue
+        }
+        val relative = dirs.toRelativePath(f) ?: continue
+        if (relative in known) continue
+        try {
+            val (stem, ext) = splitExtension(f.name)
+            moveFileTo(f, File(dirs.input, availableName(dirs.input, stem, ext)))
+            recovered++
+        } catch (e: Exception) {
+            // 今回は戻せなかった。次の機会にまた試す
+        }
+    }
+    recovered
+}

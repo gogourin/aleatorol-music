@@ -28,6 +28,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun artistDao(): ArtistDao
     abstract fun contentDao(): ContentDao
     abstract fun songExtraDao(): SongExtraDao
+    // 再生バッグ語の評価用(読むだけ。表は増やしていないので version はそのまま)
+    abstract fun bagDao(): BagDao
 
     companion object {
         @Volatile private var instance: AppDatabase? = null

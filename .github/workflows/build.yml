@@ -1,0 +1,36 @@
+# GitHub のサーバーでアプリ(デバッグ版 APK)をビルドする設定。
+# 動くタイミング: main に変更が入ったとき / プルリクエストのとき / Actions タブの「Run workflow」ボタン
+# できた APK は、Actions タブで実行結果を開き、下の「Artifacts」からダウンロードできる。
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: ソースを取ってくる
+        uses: actions/checkout@v4
+
+      - name: Java 17 を用意する
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Gradle を用意する
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: デバッグ版 APK をビルドする
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: APK をダウンロードできるようにする
+        uses: actions/upload-artifact@v4
+        with:
+          name: aleatorol-music-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

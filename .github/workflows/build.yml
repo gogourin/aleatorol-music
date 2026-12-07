@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: ソースを取ってくる
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Java 17 を用意する
         uses: actions/setup-java@v5
@@ -23,13 +23,13 @@ jobs:
           java-version: 17
 
       - name: Gradle を用意する
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: デバッグ版 APK をビルドする
         run: ./gradlew assembleDebug --stacktrace
 
       - name: APK をダウンロードできるようにする
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: aleatorol-music-debug-apk
           path: app/build/outputs/apk/debug/*.apk

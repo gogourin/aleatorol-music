@@ -63,6 +63,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -158,6 +159,9 @@ fun MusicPlayerScreen() {
 
     val context = LocalContext.current
 
+    /** 入力欄のフォーカス(キーボード)を外すための窓口 */
+    val focusManager = LocalFocusManager.current
+
     /** 再生の窓口(PlayerConnection.kt)。本当の再生状態は、再生の本体(PlaybackService.kt)が持っている */
     val player = rememberPlayerConnection()
 
@@ -190,6 +194,9 @@ fun MusicPlayerScreen() {
      * 「モードを切り替えて、メニューを閉じる」という操作。
      */
     fun changeMode(newMode: AppMode) {
+        // 入力欄に文字を打っている途中(キーボードが出ている)なら、キーボードを閉じる。
+        // 隠したモードの入力欄にフォーカスが残ると、キーボードが出たままになるため
+        focusManager.clearFocus()
         mode = newMode
         isMenuOpen = false
     }

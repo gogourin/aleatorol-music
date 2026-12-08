@@ -108,6 +108,7 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
 
     /** 編集画面を開く。bag が null なら新しいバッグ(まだ DB には作らない。最初の保存で作る) */
     fun openEditor(bag: PlayBag?) {
+        focusManager.clearFocus()
         editId = bag?.id
         savedName = bag?.name ?: ""
         savedExpr = bag?.expression ?: ""
@@ -364,10 +365,17 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
             }
         } else {
             // ---------- 編集画面 ----------
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                AppButton("←", { requestBack() }, enabled = !working)
-                AppButton("複製", { requestDuplicate() }, enabled = !working && (editId != null || changed))
-                AppButton("削除", { dialog = LibraryDialog.Delete }, enabled = !working, red = true)
+            // 上の段: [←]は左、[複製]は真ん中、[削除]は右
+            Box(Modifier.fillMaxWidth()) {
+                AppButton("←", { requestBack() }, Modifier.align(Alignment.CenterStart), enabled = !working)
+                AppButton(
+                    "複製", { requestDuplicate() }, Modifier.align(Alignment.Center),
+                    enabled = !working && (editId != null || changed)
+                )
+                AppButton(
+                    "削除", { dialog = LibraryDialog.Delete }, Modifier.align(Alignment.CenterEnd),
+                    enabled = !working, red = true
+                )
             }
             Text("名前", color = AppColors.DarkWhite, fontSize = 13.sp)
             EditTextField(value = name, onValueChange = { name = it }, severity = null)
@@ -381,7 +389,8 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
             )
             // エラーや評価の結果が返ってくる場所
             resultText?.let { Text(it, color = AppColors.White) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // [評価]は左、[保存]は右詰め
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 AppButton(if (working) "処理中…" else "評価", { runEvaluate() }, enabled = !working)
                 AppButton("保存", { requestSave() }, enabled = !working)
             }
@@ -397,7 +406,7 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
             val forDuplicate = dialog == LibraryDialog.DuplicateFirst
             ThreeChoiceDialog(
                 title = if (forDuplicate) "複製の前に" else "変更があります",
-                text = if (forDuplicate) "変更が保存されていません。保存してから複製しますか?" else "変更が保存されていません。",
+                texts = listOf(if (forDuplicate) "変更が保存されていません。保存してから複製しますか?" else "変更が保存されていません。"),
                 first = "とりあえず保存" to {
                     save(checkFirst = false) { id -> if (forDuplicate) duplicate(id) else closeEditor() }
                 },
@@ -416,8 +425,10 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
         }
         LibraryDialog.Save -> ThreeChoiceDialog(
             title = "保存",
-            text = "[とりあえず保存] は検査しません(式が変わっていれば赤いバッグになります)。\n" +
-                "[評価して保存] は検査して、正当なら青いバッグになります。",
+            texts = listOf(
+                "[とりあえず保存] は検査しません(式が変わっていれば赤いバッグになります)。",
+                "[評価して保存] は検査して、正当なら青いバッグになります。"
+            ),
             first = "とりあえず保存" to { save(checkFirst = false) },
             second = "評価して保存" to { save(checkFirst = true) },
             secondRed = false,
@@ -521,11 +532,11 @@ private fun SmallSquareButton(
     }
 }
 
-/** ボタン3つのダイアログ(1つ目 / 2つ目 / キャンセル) */
+/** ボタン3つのダイアログ(1つ目 / 2つ目 / キャンセル)。texts は説明の段落(段落のあいだを少しあける) */
 @Composable
 private fun ThreeChoiceDialog(
     title: String,
-    text: String,
+    texts: List<String>,
     first: Pair<String, () -> Unit>,
     second: Pair<String, () -> Unit>,
     secondRed: Boolean,
@@ -535,7 +546,11 @@ private fun ThreeChoiceDialog(
         onDismissRequest = onCancel,
         containerColor = AppColors.Black,
         title = { Text(title, color = AppColors.White) },
-        text = { Text(text, color = AppColors.White) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                texts.forEach { Text(it, color = AppColors.White) }
+            }
+        },
         confirmButton = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.End) {
                 AppButton(first.first, first.second)

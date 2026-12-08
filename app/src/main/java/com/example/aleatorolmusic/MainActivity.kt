@@ -43,13 +43,11 @@ class MainActivity : ComponentActivity() {
             var tab by remember { mutableStateOf(3) }   // 最初は本番の画面
             Column(Modifier.fillMaxSize().padding(top = 48.dp)) {
                 Row {
-                    Button(onClick = { tab = 0 }) { Text("取り込み") }
                     Button(onClick = { tab = 2 }) { Text("バックアップ") }
                     Button(onClick = { tab = 3 }) { Text("本番") }
                 }
                 Box(Modifier.weight(1f)) {
                     when (tab) {
-                        0 -> ImportCheckScreen()
                         2 -> BackupScreen()
                         else -> MusicPlayerScreen()
                     }

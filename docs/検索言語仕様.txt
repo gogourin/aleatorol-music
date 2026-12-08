@@ -612,7 +612,7 @@
 ・count は playCount / 2.0 で比べる。
 ・文字列の条件(sgnm cpnm dpcp content memo lyrics)は、文字列を読んで Kotlin 側で判定する。
   正規化は NameNormalize.kt の normalizeName と同じ規則に揃える。
-  Importer の normName 列が同じ規則かは未確認なので、検索では DB の normName 列に頼らず、都度正規化する。
+  (古い Importer は削除済み。今の取り込みと修正は normalizeName を使う。)古い DB の normName 列が同じ規則かは未確認なので、検索では DB の normName 列に頼らず、都度正規化する。
 ・正規表現は SQLite では使えない。Kotlin 側で判定する。
 ・コンテンツの子孫は再帰クエリで取る。循環に強い UNION を使う(UNION ALL は使わない)。
 ・SQLite のスカラー関数 min(a,b) / max(a,b) は、引数に1つでも NULL があると NULL を返す。
@@ -690,7 +690,7 @@
   データベース仕様.txt の「決めたが未実装のこと」の検索の項に、この文書への参照を足す。
 ・一括取り込み(仮)の曲は durationSec が NULL。SRCH(t,?) で探せる。
 ・文字列の正規化規則(NFKC → 前後の空白除去 → 小文字化)を、Importer と検索で同じ関数にする
-  (前提書の既知の問題「Importer の normName と NameNormalize の同一性」と同じ件)。
+  (古い Importer は I1 で削除済み。今の取り込み・修正は NameNormalize.kt の normalizeName)。
 ・count の別名 playcount は、値が playCount の半分であることに注意。
 ・chk の別名「確認度」は、確認機能の「確度」とは別物。
 ・chk は確度で割り引いた値なので、日付検索の結果は実際の確認日とずれることがある。

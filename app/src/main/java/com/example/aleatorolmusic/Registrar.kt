@@ -133,9 +133,14 @@ suspend fun registerSong(
         if (ext !in IMPORTABLE_EXTENSIONS) throw IOException("この形式は登録できません: .$ext")
         dirs.ensureFolders()?.let { throw IOException(it) }
 
-        // wav / flac は m4a(AAC)に変換して保存する。変換前のファイルは、成功したら捨てる
-        val convert = ext == "wav" || ext == "flac"
-        val finalExt = if (convert) "m4a" else ext
+        // 処理の仕方は、拡張子ではなく中身で決める(AudioKind.kt)。
+        // 拡張子が中身と違うファイル(「〜.wav.m4a」で中身は mp3 など)があるため。
+        // ・中身が mp3 → mp3 として保存(拡張子も .mp3 にする)
+        // ・中身が m4a(AAC)→ m4a として保存
+        // ・それ以外(wav・flac・入れ物と中身が合わないもの)→ m4a(AAC)に変換して保存。変換前のファイルは、成功したら捨てる
+        val kind = detectAudioKind(src)
+        val convert = kind == AudioKind.Transcode
+        val finalExt = kind.ext
 
         // ① 重い作業(変換・タグの剥ぎ取り)は、DBを止めないよう、トランザクションの外で先に済ませる
         val tmp = File(dirs.librarySongs, ".tmp-${System.nanoTime()}")
@@ -144,7 +149,7 @@ suspend fun registerSong(
                 transcodeToM4a(src, tmp, req.aacBitrateKbps)
                 true
             } else {
-                req.stripTags && stripTagsToTemp(src, ext, tmp)
+                req.stripTags && stripTagsToTemp(src, kind.ext, tmp)
             }
         } catch (e: Exception) {
             tmp.delete()

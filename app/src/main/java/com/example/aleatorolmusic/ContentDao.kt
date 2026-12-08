@@ -25,6 +25,10 @@ interface ContentDao {
     @Query("SELECT contentId FROM content_name WHERE normName = :norm LIMIT 1")
     suspend fun findByNorm(norm: String): Long?
 
+    // この normName の名前を持つコンテンツを全部(一括取り込みの自動の紐づけ用。2つ以上なら「迷う」)
+    @Query("SELECT DISTINCT contentId FROM content_name WHERE normName = :norm ORDER BY contentId")
+    suspend fun idsByNorm(norm: String): List<Long>
+
     @Query("SELECT COUNT(*) FROM content")
     suspend fun contentCount(): Int
 

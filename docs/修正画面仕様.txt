@@ -20,7 +20,7 @@
 | ファイル | 内容 |
 |---|---|
 | `NameNormalize.kt` | `normalizeName`(NFKC+trim+小文字化)と `isBlankName`。見えない文字だけの名前は ""。範囲は、空白・Zs/Zl/Zp、Cc/Cf、U+034F/115F/1160/3164/FFA0/17B4/17B5/180B–180D、FE00–FE0F、E0100–E01EF、U+2800 |
-| `Importer.kt` | 作者の空欄判定に `isBlankName` を使うよう変更 |
+| `Importer.kt` | 作者の空欄判定に `isBlankName` を使うよう変更(のちに I1 で削除) |
 | `Backup.kt` | `autoBackupDatabase(context)` を追加。WAL をチェックポイントして `filesDir/auto_backup/songs_auto_yyyyMMdd_HHmmss.db` にコピーし、新しい3つだけ残します。失敗したら例外 |
 | `ArtistDao.kt` / `ContentDao.kt` / `SongExtra.kt` / `SongDao.kt` | 編集画面用の読み書きを追加(下の「DAO 追加」) |
 | `ChoiceStore.kt` | 役割・関連性の選択肢リスト(SharedPreferences+JSON)。DB で使われているものを自動で足します |
@@ -160,8 +160,8 @@
 2. **自動バックアップからの復元 UI**(`BackupScreen` は仮のままです)。
    現状、自動バックアップは `filesDir` 内にあり、画面から復元できない=統合・分割などは実質取り消し不可。
    ただし現在のDBはテスト用の無意味な操作をしたデータで、楽曲取り込み機能ができたら消す前提。優先度は低い。
-3. **Importer 作り直し時**の括弧付き作者名(「-45(455)」)の扱い。「要確認」という関係性は不要で、取り込み機能で解決します(Importer は「ポンコツ」と判断済み)。
-4. **既存の normName の再計算**(任意)。DBを消す前提なので、実質不要。ただし Importer の normName 計算が `normalizeName` と同じ関数を使っているかは未確認(別なら、取り込み経路と編集経路で食い違う)。
+3. (I1 で解決済み。Importer は削除)**Importer 作り直し時**の括弧付き作者名(「-45(455)」)の扱い。「要確認」という関係性は不要で、取り込み機能で解決します(Importer は「ポンコツ」と判断済み)。
+4. (Importer は I1 で削除。一括取り込みは normalizeName を使う)**既存の normName の再計算**(任意)。DBを消す前提なので、実質不要。ただし Importer の normName 計算が `normalizeName` と同じ関数を使っているかは未確認(別なら、取り込み経路と編集経路で食い違う)。
 5. **BackupScreen の既知の不具合**: エラー文言・フッターの説明(「同じ版のアプリでだけ」が古い)。
    (以前のメモにあった `SongEditExtras` の不具合という記述は、会話圧縮で生じた誤記と判断。無視してよい)
 6. **BPM 検索**(「◯以上」の扱い)は、検索機能を作るときに決めます。

@@ -467,6 +467,8 @@ private fun SongEditBody(
                     r.copy(
                         artistId = newId,
                         mergeIds = newMerge,
+                        // 新規作成さんの行で親に選んでいたコンテンツが統合で消えたら、残る側を親にする
+                        newParentId = r.newParentId?.let { remap(it) },
                         registeredNorms = if (newId == req.keepId) r.registeredNorms + keepNorms else r.registeredNorms
                     )
                 }
@@ -1059,15 +1061,29 @@ private fun SongEditBody(
         // 標準表記・親コンテンツの設定
         val settingsRow = form.contents.firstOrNull { it.key == settingsRowKey }
         val settingsId = settingsRow?.artistId
-        if (settingsId != null) {
+        if (settingsRow != null && settingsId != null) {
+            // 既存のコンテンツ: 押した時点ですぐDBに反映する
             ContentSettingsDialog(
                 contentId = settingsId,
+                parentId = contentIndex.parentOf(settingsId),
                 index = contentIndex,
                 // 行に入力済みで、まだ登録していない名前(標準表記の候補に出す)
                 pendingNames = settingsRow.pendingNames(),
                 message = settingsMessage,
                 onSetPrimary = { setContentPrimary(settingsId, it) },
                 onSetParent = { setContentParent(settingsId, it) },
+                onDismiss = { settingsRowKey = null }
+            )
+        } else if (settingsRow != null && settingsRow.createNew) {
+            // 新規作成さん: 親は行に覚えるだけ。DBに書くのは曲の保存のとき(SongEditSave.kt)
+            ContentSettingsDialog(
+                contentId = null,
+                parentId = settingsRow.newParentId,
+                index = contentIndex,
+                pendingNames = emptyList(),
+                message = null,
+                onSetPrimary = {},
+                onSetParent = { p -> updateContentRow(settingsRow.copy(newParentId = p)) },
                 onDismiss = { settingsRowKey = null }
             )
         }

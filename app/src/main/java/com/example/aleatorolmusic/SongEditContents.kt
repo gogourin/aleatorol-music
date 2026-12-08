@@ -3,6 +3,7 @@ package com.example.aleatorolmusic
 曲の修正画面の「コンテンツ」の部分(見た目と操作)。作者の部分(SongEditAuthors.kt)と同じ作り。
 ・ContentsSection       : コンテンツの行を並べる部分全体。行そのものは共通の LinkRowView
 ・ContentSettingsDialog : コンテンツの「標準表記」と「親コンテンツ」を設定するダイアログ
+                          (新規作成さんの行では「親コンテンツ」だけ。保存のときにDBへ書く)
 行のデータは AuthorRow を流用している(roles = 関連性、artistId = コンテンツID、aliases = 表記揺れ)。
 この部分は「状態を持たない」: 状態の持ち主は SongEditScreen.kt
 */
@@ -86,6 +87,10 @@ fun ContentsSection(
                     AppButton("標準表記・親コンテンツ", { onOpenSettings(row) }, compact = true)
                     AppButton("誤った表記を削除", { onEditNames(row) }, compact = true)
                 }
+                // 新規作成さんの行: 親コンテンツだけ選べる(保存のときに設定する)
+                if (row.createNew) {
+                    AppButton("親コンテンツ", { onOpenSettings(row) }, compact = true)
+                }
             }
         )
         Spacer(Modifier.height(12.dp))
@@ -110,10 +115,16 @@ fun ContentsSection(
 // ・標準表記: 名前のどれか1つを選ぶ。行に入力済みで、まだ登録していない名前(pendingNames)も選べる
 //   (選ぶと、その名前を登録して標準にする。選ばなかった名前は、これまでどおり保存時に登録される)
 // ・親コンテンツ: 名前で探して選ぶ。自分自身と、自分の子孫は選べない(循環を防ぐ)
+//
+// contentId が null のときは「新規作成さん」の行(まだDBに無いコンテンツ)の設定。
+// このときは親コンテンツだけを出し、選んだ親は行(AuthorRow.newParentId)に覚えるだけで、
+// DBに書くのは曲の保存のとき(書き方は SongEditSave.kt の resolveContentId)。
+// まだ子がいないので、既存のコンテンツならどれでも親にできる。新規作成さんどうしを親子にはできない
 @OptIn(ExperimentalComposeUiApi::class)   // usePlatformDefaultWidth が試験的なAPIのため
 @Composable
 fun ContentSettingsDialog(
-    contentId: Long,
+    contentId: Long?,                // null = 新規作成さんの行
+    parentId: Long?,                 // いまの親(既存なら索引の値、新規作成さんなら行に覚えている値)
     index: ContentIndex,
     pendingNames: List<String>,      // 行に入力済みで、まだ登録していない名前
     message: String?,
@@ -123,9 +134,9 @@ fun ContentSettingsDialog(
 ) {
     var query by remember { mutableStateOf("") }
     val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.75f).dp
-    val primary = index.primaryOf(contentId)
-    val parentId = index.parentOf(contentId)
-    val blocked = index.descendantsOf(contentId) + contentId   // 親にできない(自分と子孫)
+    val isNew = contentId == null
+    // 親にできない(自分と子孫)。新規作成さんには、まだ子がいないので無い
+    val blocked = if (contentId == null) emptySet() else index.descendantsOf(contentId) + contentId
     val found = index.search(query, PARENT_SEARCH_LIMIT + blocked.size).filter { it !in blocked }.take(PARENT_SEARCH_LIMIT)
 
     AlertDialog(
@@ -135,7 +146,11 @@ fun ContentSettingsDialog(
             .padding(horizontal = 16.dp),
         properties = DialogProperties(usePlatformDefaultWidth = false),
         containerColor = AppColors.Black,
-        title = { Text("コンテンツの設定(ID $contentId・${index.songCountOf(contentId)}曲)", color = AppColors.White) },
+        title = {
+            val t = if (contentId == null) "新しいコンテンツの親(保存時に設定)"
+                    else "コンテンツの設定(ID $contentId・${index.songCountOf(contentId)}曲)"
+            Text(t, color = AppColors.White)
+        },
         text = {
             Column(
                 Modifier
@@ -143,24 +158,31 @@ fun ContentSettingsDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // ---- 標準表記 ----
-                Text("標準表記(画面などに出す名前)", color = AppColors.White)
-                index.namesOf(contentId).forEach { n ->
-                    RadioRow(if (n.isEmpty()) "(空欄)" else n, n == primary) { onSetPrimary(n) }
-                }
-                pendingNames.forEach { n ->
-                    RadioRow("$n(未登録。選ぶと登録します)", false) { onSetPrimary(n) }
+                // ---- 標準表記(既存のコンテンツだけ。新規作成さんは、最初の名前が標準になる) ----
+                if (contentId != null) {
+                    val primary = index.primaryOf(contentId)
+                    Text("標準表記(画面などに出す名前)", color = AppColors.White)
+                    index.namesOf(contentId).forEach { n ->
+                        RadioRow(if (n.isEmpty()) "(空欄)" else n, n == primary) { onSetPrimary(n) }
+                    }
+                    pendingNames.forEach { n ->
+                        RadioRow("$n(未登録。選ぶと登録します)", false) { onSetPrimary(n) }
+                    }
+                    Spacer(Modifier.height(8.dp))
                 }
 
                 // ---- 親コンテンツ ----
-                Spacer(Modifier.height(8.dp))
                 Text("親コンテンツ", color = AppColors.White)
                 Text(
                     "現在: " + (if (parentId == null) "なし" else "${index.labelOf(parentId)}(ID $parentId)"),
                     color = AppColors.White
                 )
                 AppButton("親なしにする", { onSetParent(null) }, enabled = parentId != null, compact = true)
-                Text("名前で探して選びます(自分自身と、自分の子孫は選べません)", color = AppColors.DarkWhite, fontSize = 12.sp)
+                Text(
+                    if (isNew) "名前で探して選びます(既存のコンテンツだけ。曲を保存するまでDBは変わりません)"
+                    else "名前で探して選びます(自分自身と、自分の子孫は選べません)",
+                    color = AppColors.DarkWhite, fontSize = 12.sp
+                )
                 EditTextField(value = query, onValueChange = { query = it }, severity = null)
                 found.forEach { id ->
                     CandidateBox(

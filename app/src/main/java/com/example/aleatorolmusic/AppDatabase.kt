@@ -14,12 +14,13 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 
 // DBの version。Backup.kt のバックアップ判定でも使う
-const val DB_VERSION = 14
+const val DB_VERSION = 15
 
 @Database(
     entities = [Song::class, Artist::class, ArtistName::class, SongCredit::class,
                 Content::class, ContentName::class, SongContent::class,
-                SongAlias::class, SongMemo::class, SongLyrics::class],
+                SongAlias::class, SongMemo::class, SongLyrics::class,
+                PlayBag::class],
     version = DB_VERSION,
     exportSchema = false
 )
@@ -30,6 +31,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun songExtraDao(): SongExtraDao
     // 再生バッグ語の評価用(読むだけ。表は増やしていないので version はそのまま)
     abstract fun bagDao(): BagDao
+    // 保存した再生バッグ(play_bag。version 15 で追加。PlayBag.kt)
+    abstract fun playBagDao(): PlayBagDao
 
     companion object {
         @Volatile private var instance: AppDatabase? = null

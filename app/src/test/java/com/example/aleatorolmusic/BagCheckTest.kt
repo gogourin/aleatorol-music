@@ -14,8 +14,8 @@ import org.junit.Test
 
 class BagCheckTest {
 
-    /** 仕様書 12.1〜12.9 の正しい式 */
-    private val validExamples = listOf(
+    /** 仕様書 12.1〜12.9 の正しい式(BagOneLineTest でも使う) */
+    val validExamples = listOf(
         "SRCH(t,5〜200)",
         "AND(SRCH(t,5〜200),SRCH(sgnm,\"生\"))",
         "SRCH(sgnm,'live')",
@@ -129,8 +129,8 @@ class BagCheckTest {
         "SRCH(chk,RAND(1,{2026-12-06,2026-12-07}))"
     )
 
-    /** 仕様書 12.10 の誤りの例と、そのエラーの種類 */
-    private val invalidExamples = listOf(
+    /** 仕様書 12.10 の誤りの例と、そのエラーの種類(BagOneLineTest でも使う) */
+    val invalidExamples = listOf(
         "5↑" to BagErrorCode.T3,
         "{\"a\"}" to BagErrorCode.T3,
         "{1〜100}" to BagErrorCode.T3,

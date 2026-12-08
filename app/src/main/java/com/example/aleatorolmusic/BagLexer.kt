@@ -9,7 +9,8 @@ package com.example.aleatorolmusic
 やること:
   1. 引用符("..." '...')と ⦑...⦒ の「外」だけを NFKC で正規化する。
      全角の（ ）， １２ ＳＲＣＨ ％ ？ も、半角と同じに読める。
-     引用符と ⦑⦒ の「中」は、書いたまま使う。
+     引用符と ⦑⦒ の「中」は、書いたまま使う。ただし改行だけは、中でも無いものとして読み飛ばす
+     (仕様書 第5.1節・第5.3節。改行は言語の中で一切の意味を持たない)。
   2. 空白・タブ・改行は読み飛ばす(どこにあってもよい)。
   3. 各字句に、元の文字列での位置を付けておく(エラーの位置に使う)。
 
@@ -124,6 +125,7 @@ class BagLexer(private val source: String) {
      * 引用符の中身を、元の文字列から書いたまま読む。
      * open..afterOpen が開きの引用符。戻り値は、閉じの引用符の次の位置。
      * \" \' \\ は、その文字そのもの。それ以外の \ は、そのまま残す。
+     * 改行は無いものとして飛ばす(\ と次の文字のあいだに改行があっても、続けて読む)。
      */
     private fun readString(open: Int, afterOpen: Int, quote: BagQuote): Int {
         val closers = if (quote == BagQuote.Double) DOUBLE_QUOTES else SINGLE_QUOTES
@@ -131,12 +133,16 @@ class BagLexer(private val source: String) {
         var i = afterOpen
         while (i < source.length) {
             val c = source[i]
-            if (c == '\\' && i + 1 < source.length) {
-                val n = source[i + 1]
-                if (n == '\\' || n in DOUBLE_QUOTES || n in SINGLE_QUOTES) sb.append(n)
-                else sb.append(c).append(n)
-                i += 2
-                continue
+            if (isBagLineBreak(c)) { i++; continue }
+            if (c == '\\') {
+                val k = skipLineBreaks(i + 1)   // \ の「次の文字」(改行は飛ばす)
+                if (k < source.length) {
+                    val n = source[k]
+                    if (n == '\\' || n in DOUBLE_QUOTES || n in SINGLE_QUOTES) sb.append(n)
+                    else sb.append(c).append(n)
+                    i = k + 1
+                    continue
+                }
             }
             if (c in closers) {
                 items.add(Item.Raw(BagToken(BagTok.Str, open, i + 1, sb.toString(), quote = quote)))
@@ -158,11 +164,15 @@ class BagLexer(private val source: String) {
         var i = afterOpen
         while (i < source.length) {
             val c = source[i]
-            if (c == '\\' && i + 1 < source.length) {
-                val n = source[i + 1]
-                if (n == '⦑' || n == '⦒') sb.append(n) else sb.append(c).append(n)
-                i += 2
-                continue
+            if (isBagLineBreak(c)) { i++; continue }   // 改行は無いものとして飛ばす
+            if (c == '\\') {
+                val k = skipLineBreaks(i + 1)
+                if (k < source.length) {
+                    val n = source[k]
+                    if (n == '⦑' || n == '⦒') sb.append(n) else sb.append(c).append(n)
+                    i = k + 1
+                    continue
+                }
             }
             if (c == '⦒') {
                 items.add(Item.Raw(BagToken(BagTok.Regex, open, i + 1, sb.toString())))
@@ -172,6 +182,13 @@ class BagLexer(private val source: String) {
             i++
         }
         bagFail(BagErrorCode.S2, posTable.at(open), "⦑ が閉じていません。正規表現の終わりに ⦒ を書いてください。")
+    }
+
+    /** i から先の改行を飛ばした位置 */
+    private fun skipLineBreaks(from: Int): Int {
+        var k = from
+        while (k < source.length && isBagLineBreak(source[k])) k++
+        return k
     }
 
     // ---------- 段階B: 字句に分ける ----------

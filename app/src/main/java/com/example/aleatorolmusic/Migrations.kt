@@ -67,8 +67,26 @@ val MIGRATION_13_14 = object : Migration(13, 14) {
     }
 }
 
+// 14 → 15: 保存した再生バッグの表 play_bag を追加(PlayBag.kt。既存のデータには触らない)
+// 列の型・NULL可否は PlayBag と完全に一致させる(Boolean は INTEGER。DEFAULT は無し)
+val MIGRATION_14_15 = object : Migration(14, 15) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS play_bag (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "name TEXT NOT NULL, " +
+                "expression TEXT NOT NULL, " +
+                "sortOrder INTEGER NOT NULL, " +
+                "checked INTEGER NOT NULL, " +
+                "langVersion INTEGER NOT NULL, " +
+                "createdAt INTEGER NOT NULL, " +
+                "updatedAt INTEGER NOT NULL)"
+        )
+    }
+}
+
 // 登録する Migration の一覧。Migration を新しく作ったら、ここにも足す(足し忘れるとクラッシュする)
-val ALL_MIGRATIONS = arrayOf(MIGRATION_12_13, MIGRATION_13_14)
+val ALL_MIGRATIONS = arrayOf(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
 
 // バックアップを戻せる一番古い version。Migration の出発点のうち一番小さいもの
 // (これより古いファイルは、変換手順がないので開けない)

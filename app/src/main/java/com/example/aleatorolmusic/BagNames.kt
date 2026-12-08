@@ -14,6 +14,12 @@ package com.example.aleatorolmusic
 */
 import java.text.Normalizer
 
+/**
+ * 再生バッグ語のバージョン(仕様書の langVersion)。再生バッグを保存するたび、play_bag にこの値を書く。
+ * 将来、文法を変えて古い式が読めなくなるときに +1 する(古い式を機械的に直すための目印)。
+ */
+const val BAG_LANG_VERSION = 1
+
 /** 名前を表で引くときの形。NFKC にして小文字にする */
 fun bagNameKey(s: String): String =
     Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase()

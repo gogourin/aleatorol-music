@@ -62,6 +62,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -99,8 +101,8 @@ enum class AppMode {
     /** 0: 通常(アプリを開いたときこれになる) */
     Normal,
 
-    /** 1: 再生リスト */
-    Playlist,
+    /** 1: ライブラリ(保存した再生バッグの一覧。旧称「再生リスト」) */
+    Library,
 
     /** 2: 楽曲を登録 */
     Register,
@@ -157,11 +159,17 @@ fun MusicPlayerScreen() {
 
     val context = LocalContext.current
 
+    /** 入力欄のフォーカス(キーボード)を外すための窓口 */
+    val focusManager = LocalFocusManager.current
+
     /** 再生の窓口(PlayerConnection.kt)。本当の再生状態は、再生の本体(PlaybackService.kt)が持っている */
     val player = rememberPlayerConnection()
 
     /** 今の再生状態(停止・一時停止・再生中)。再生の本体から読む */
     val playback = player.state
+
+    /** いまのバッグA・B(通常モードのデバッグ表示用。MainBagsStore.kt) */
+    val mainBags by remember { MainBagsStore.state(context) }.collectAsState()
 
     /** 今の曲の、曲名と好感度(取得するのはこの2つだけ。docs/再生仕様.txt 第5節)。曲が無いときは null */
     val nowSongId = player.songId
@@ -186,6 +194,9 @@ fun MusicPlayerScreen() {
      * 「モードを切り替えて、メニューを閉じる」という操作。
      */
     fun changeMode(newMode: AppMode) {
+        // 入力欄に文字を打っている途中(キーボードが出ている)なら、キーボードを閉じる。
+        // 隠したモードの入力欄にフォーカスが残ると、キーボードが出たままになるため
+        focusManager.clearFocus()
         mode = newMode
         isMenuOpen = false
     }
@@ -242,7 +253,8 @@ fun MusicPlayerScreen() {
             NormalModeContent(
                 topPad = menuRowHeight,     // 上のバーに隠れない高さ
                 bottomPad = pr * 7,         // 真ん中の再生ボタンより上
-                nowTitle = nowPlaying?.title
+                nowTitle = nowPlaying?.title,
+                mainBags = mainBags
             )
         }
 
@@ -265,6 +277,15 @@ fun MusicPlayerScreen() {
             )
         }
 
+        // モード1(ライブラリ)も同じ。編集途中の再生バッグを、他のモードへ移っても失わないようにする
+        HiddenWhen(hidden = mode != AppMode.Library) {
+            LibraryModeContent(
+                topPad = menuRowHeight,   // 上のバーに隠れない高さ
+                bottomPad = pr * 7,       // 真ん中の再生ボタンより上
+                active = mode == AppMode.Library
+            )
+        }
+
         // モード3(検索)も同じ。今は再生バッグ語の仮の画面(BagTestScreen)で、
         // 他のモードへ移っても、書きかけの式を失わないように組み立てたまま残す
         HiddenWhen(hidden = mode != AppMode.Search) {
@@ -277,7 +298,7 @@ fun MusicPlayerScreen() {
         // モード1~5の内容: そのモードのときだけ表示する。
         when (mode) {
             AppMode.Normal -> Unit // 上で表示済み
-            AppMode.Playlist -> PlaylistModeContent()
+            AppMode.Library -> Unit // 上で表示済み
             AppMode.Register -> Unit // 上で表示済み
             AppMode.Search -> Unit // 上で表示済み
             AppMode.AddInfo -> Unit // 上で表示済み
@@ -345,14 +366,14 @@ fun MusicPlayerScreen() {
             )
         }
 
-        // 「再生リスト」ボタン: 右端。
+        // 「ライブラリ」ボタン: 右端。
         TransparentButton(
             x = menuColumnWidth * 3, y = 0.dp,
             width = menuColumnWidth, height = menuRowHeight,
-            onClick = { changeMode(AppMode.Playlist) }
+            onClick = { changeMode(AppMode.Library) }
         ) { Icon(
             imageVector = Icons.Default.LibraryMusic,
-            contentDescription = "プレイリスト",
+            contentDescription = "ライブラリ",
             modifier = Modifier.size(mr),
             tint = AppColors.White
             )
@@ -692,22 +713,13 @@ private fun DrawScope.drawSkipIcon(c: Offset, pr: Float) {
 // ============================================================
 
 
-/** まだ中身を作っていないモードの仮の表示。
- *  中身が空だと、モードを切り替えても画面が描き直されないことがあるので、文字を1つ置いている。
- *  各モードを作るときに、その関数の中身を本物に置き換えて、この呼び出しは消す */
-@Composable
-private fun NotMadeYet() {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Text("まだ作ってません", color = AppColors.White)
-    }
-}
-
 /** モード0(通常)のコンテンツ。他のモードのときも、画面に出さないまま組み立てられ続ける。
  *  一番上に、いま流れている曲の曲名を出す(停止中は出さない)。
  *  縦スクロールの入れ物に乗せてある(あとで要素を足していく。今は少ないのでスクロールはしない)。
- *  曲名をタップして「曲の情報を見る」状態にするのは、まだ作っていない(docs/再生仕様.txt 第5節) */
+ *  曲名をタップして「曲の情報を見る」状態にするのは、まだ作っていない(docs/再生仕様.txt 第5節)。
+ *  その下に、デバッグ用(いずれ消す)に、いまのバッグA・B の式を出す(docs/ライブラリモード仕様.txt 第7節) */
 @Composable
-private fun NormalModeContent(topPad: Dp, bottomPad: Dp, nowTitle: String?) {
+private fun NormalModeContent(topPad: Dp, bottomPad: Dp, nowTitle: String?, mainBags: MainBags) {
     Column(
         Modifier
             .fillMaxSize()
@@ -724,15 +736,28 @@ private fun NormalModeContent(topPad: Dp, bottomPad: Dp, nowTitle: String?) {
                 overflow = TextOverflow.Ellipsis
             )
         }
+        // デバッグ用(いずれ消す): いまのバッグA・B の式(1行化したもの)。
+        // A・B に何が入っているかを確かめるためだけのもの。本物の表示と編集は N1 で作る
+        for (slot in MainSlot.values()) {
+            val text = mainBags.of(slot).text
+            Text(
+                "${slot.label}: " + text.ifEmpty { "(${slot.label} は空)" },
+                color = AppColors.DarkWhite,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
         // TODO: 通常モードの残り(バッグA・B、排出率など。前提書 N1)
     }
 }
 
-/** モード1(再生リスト)のコンテンツ。 */
+/** モード1(ライブラリ)のコンテンツ。保存した再生バッグの一覧と編集画面(LibraryScreen.kt)。
+ *  active = いま見えているか(隠れている間は、戻るボタンに反応させない) */
 @Composable
-private fun PlaylistModeContent() {
-    // TODO: 再生リストの内容をここに書く。
-    NotMadeYet()
+private fun LibraryModeContent(topPad: Dp, bottomPad: Dp, active: Boolean) {
+    CompositionLocalProvider(LocalContentColor provides AppColors.White) {
+        LibraryScreen(PaddingValues(top = topPad, bottom = bottomPad), active = active)
+    }
 }
 
 /** モード2(楽曲を登録)のコンテンツ。今は RegisterScreen がモード全体を使う。

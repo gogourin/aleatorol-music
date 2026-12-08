@@ -11,6 +11,12 @@ import androidx.room.Update
 
 data class RoleName(val role: String, val name: String?)
 
+// 再生(P1)用: 次に流す曲を決めるのに要る列だけ(NextSongPicker.kt)
+data class PlayPick(val id: Long, val title: String, val filePath: String)
+
+// 再生(P1)用: 画面に出す「いまの曲」の情報。取得するのは曲名と好感度だけ(docs/再生仕様.txt 第5節)
+data class NowPlayingInfo(val title: String, val affinity: Double)
+
 
 @Dao
 interface SongDao {
@@ -22,6 +28,15 @@ interface SongDao {
     
     @Update
     suspend fun update(song: Song)
+
+    // 再生(P1)の仮の選び方: ファイルのある曲から、完全にランダムに1曲。1曲も無ければ null。
+    // ORDER BY RANDOM() は全曲を並べ替えるが、2万曲でも数ミリ秒程度(曲を変えるときに1回だけ呼ぶ)
+    @Query("SELECT id, title, filePath FROM song WHERE filePath IS NOT NULL ORDER BY RANDOM() LIMIT 1")
+    suspend fun pickRandomPlayable(): PlayPick?
+
+    // 再生中の曲の、曲名と好感度だけ(画面の一番上に出す)。無ければ null
+    @Query("SELECT title, affinity FROM song WHERE id = :id")
+    suspend fun nowPlayingInfo(id: Long): NowPlayingInfo?
 
     // 1曲をIDで取る(曲の修正画面用)。無ければ null
     @Query("SELECT * FROM song WHERE id = :id")

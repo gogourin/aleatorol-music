@@ -8,6 +8,9 @@
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
+    <!-- 再生(P1): 画面を消しても鳴り続けるための「前面サービス」(PlaybackService)に必要 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <application 
         android:allowBackup="true" 
         android:icon="@mipmap/ic_launcher" 
@@ -25,5 +28,14 @@
                     android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- 再生の本体(PlaybackService.kt)。通知・ロック画面・Bluetooth からも操作されるので exported="true" -->
+        <service
+            android:name=".PlaybackService"
+            android:foregroundServiceType="mediaPlayback"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

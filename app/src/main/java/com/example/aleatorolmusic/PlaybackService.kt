@@ -1,0 +1,223 @@
+package com.example.aleatorolmusic
+/*
+再生の本体(docs/再生仕様.txt 第4節)。
+Media3 の MediaSessionService を継承したクラス。画面(Activity)とは別に動くので、
+画面を消しても、他のアプリに切り替えても、鳴り続ける。
+
+持っているもの:
+・ExoPlayer    … 音を鳴らす本体
+・MediaSession … 通知・ロック画面・Bluetooth のボタン・この画面(PlayerConnection.kt)との窓口
+  (通知とロック画面の表示は、Media3 が MediaSession から自動で作る)
+
+曲の並べ方:
+・プレイリストを先に全部は作らない。「いまの曲」と「次の1曲」だけを持つ。
+  いまの曲が始まったら、終わった曲を消して、次の1曲を NextSongPicker に決めてもらって足す。
+  (P2 の抽選に、そのままつながるように)
+・「次の曲」が常に1曲あるので、スキップ(次へ)は、ふつうの「次の曲へ進む」で動く。
+
+決めごと(docs/再生仕様.txt 第6節):
+・電話などで止まったら、終わったあと自動で再開(オーディオフォーカスを Media3 に任せる)
+・イヤホンを抜いたら一時停止
+・アプリを履歴から消したら、再生を止める(onTaskRemoved)
+・再生できない曲は飛ばして次へ。何曲続いても止めない。流せる曲が1曲も無ければ止める
+・「前の曲へ」は作らない(通知などからも使えないようにする)
+*/
+import android.content.Intent
+import android.os.Bundle
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+// 画面から送る独自の命令「新しく再生を始める(1曲目を選んで鳴らす)」の名前。
+// ふつうの play() は「いまの曲を鳴らす」なので、停止中(曲が無い)からの開始は、この命令で頼む
+const val PLAYBACK_CMD_START = "com.example.aleatorolmusic.START_NEW"
+
+// 上の命令の結果に入れる値の名前。true = 始められた / false = 流せる曲が無かった
+const val PLAYBACK_RESULT_STARTED = "started"
+
+// 再生できない曲が続いたとき、次を試すまでに少し待つ(全部の曲が再生できない場合に、休みなく回り続けないように)
+private const val ERROR_RETRY_DELAY_MS = 300L
+
+class PlaybackService : MediaSessionService() {
+
+    private var session: MediaSession? = null
+
+    // この中で動かす非同期の処理(曲選びのDB読み込み)。サービスが終わるときに全部止める
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    // 「次の1曲」を選んでいる最中の処理(二重に足さないため)
+    private var appendJob: Job? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val player = ExoPlayer.Builder(this)
+            // 音楽として鳴らす。true = オーディオフォーカスを Media3 に任せる
+            // (電話などで一時停止し、終わったら再開する)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                true
+            )
+            .setHandleAudioBecomingNoisy(true)   // イヤホンが抜けたら一時停止
+            .build()
+        player.addListener(PlayerEvents(player))
+        session = MediaSession.Builder(this, player)
+            .setCallback(SessionCallback())
+            .build()
+    }
+
+    // 画面や通知などが、このサービスにつなごうとしたときに、窓口(MediaSession)を渡す
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = session
+
+    // アプリを履歴から消したら、再生を止めてサービスも終わる(開発者の決定 Q4)
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        session?.let { stopAll(it.player) }
+        stopSelf()
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        session?.run {
+            player.release()
+            release()
+        }
+        session = null
+        super.onDestroy()
+    }
+
+    // ---------- 曲の並べ方 ----------
+
+    // 新しく再生を始める: 1曲目を選んで鳴らす。流せる曲が無ければ止めて false
+    private suspend fun startNew(player: Player): Boolean {
+        appendJob?.cancel()
+        val item = pickNext()
+        if (item == null) {
+            stopAll(player)
+            return false
+        }
+        player.setMediaItem(item)
+        player.prepare()
+        player.play()
+        return true
+    }
+
+    // 次の1曲を選ぶ(DBを読むので IO スレッドで)
+    private suspend fun pickNext(): MediaItem? =
+        withContext(Dispatchers.IO) { NextSongPicker.pick(this@PlaybackService) }
+
+    // 再生をやめて、曲も空にする(=停止の状態。通知も消える)
+    private fun stopAll(player: Player) {
+        player.stop()
+        player.clearMediaItems()
+    }
+
+    // いまの曲が最後なら、次の1曲を選んで足しておく
+    private fun ensureNextQueued(player: Player) {
+        if (player.mediaItemCount == 0) return
+        if (player.currentMediaItemIndex < player.mediaItemCount - 1) return   // もう次がある
+        if (appendJob?.isActive == true) return                                // いま選んでいる
+        appendJob = scope.launch {
+            val item = pickNext() ?: return@launch
+            if (player.mediaItemCount > 0) player.addMediaItem(item)
+        }
+    }
+
+    // 終わった曲(いまの曲より前)をプレイリストから消す。「前の曲へ」は作らないので要らない
+    private fun dropPlayed(player: Player) {
+        val i = player.currentMediaItemIndex
+        if (i > 0) player.removeMediaItems(0, i)
+    }
+
+    // ---------- 再生の出来事への反応 ----------
+    private inner class PlayerEvents(private val player: Player) : Player.Listener {
+
+        // 曲が変わった(次の曲に進んだ・最初の曲が入った)
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            dropPlayed(player)
+            ensureNextQueued(player)
+        }
+
+        // 最後まで流れきった(次の1曲を足すのが間に合わなかったなど)→ 新しく選んで続ける
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED && player.mediaItemCount > 0) {
+                scope.launch { startNew(player) }
+            }
+        }
+
+        // 再生できなかった(ファイルが無い・壊れているなど)→ その曲を外して次へ。何曲続いても止めない
+        override fun onPlayerError(error: PlaybackException) {
+            scope.launch {
+                delay(ERROR_RETRY_DELAY_MS)
+                if (player.mediaItemCount == 0) return@launch   // その間に再生破棄された
+                player.removeMediaItem(player.currentMediaItemIndex)
+                if (player.mediaItemCount == 0) {
+                    startNew(player)       // 次の1曲がまだ無かった → 新しく選ぶ(無ければ止まる)
+                } else {
+                    player.prepare()       // 次の1曲が「いまの曲」になったので、それを鳴らす
+                }
+            }
+        }
+    }
+
+    // ---------- 窓口(MediaSession)への頼みごとへの反応 ----------
+    private inner class SessionCallback : MediaSession.Callback {
+
+        // つないできた相手に、使ってよい命令を決める。
+        // ・独自の命令「新しく再生を始める」を足す
+        // ・「前の曲へ」を外す(作らないため。通知やロック画面にもボタンが出なくなる)
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo
+        ): MediaSession.ConnectionResult {
+            val base = super.onConnect(session, controller)
+            val sessionCommands = base.availableSessionCommands.buildUpon()
+                .add(SessionCommand(PLAYBACK_CMD_START, Bundle.EMPTY))
+                .build()
+            val playerCommands = base.availablePlayerCommands.buildUpon()
+                .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
+                .remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+                .build()
+            return MediaSession.ConnectionResult.accept(sessionCommands, playerCommands)
+        }
+
+        // 独自の命令を受けたとき
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction != PLAYBACK_CMD_START) {
+                return super.onCustomCommand(session, controller, customCommand, args)
+            }
+            // 曲選びは DB を読むので、終わったら結果を返す(それまでは「結果待ち」の入れ物を返しておく)
+            val result = SettableFuture.create<SessionResult>()
+            scope.launch {
+                val started = startNew(session.player)
+                val extras = Bundle().apply { putBoolean(PLAYBACK_RESULT_STARTED, started) }
+                result.set(SessionResult(SessionResult.RESULT_SUCCESS, extras))
+            }
+            return result
+        }
+    }
+}
+

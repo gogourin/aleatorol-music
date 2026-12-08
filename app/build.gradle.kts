@@ -167,4 +167,8 @@ dependencies {
     implementation("androidx.room:room-runtime:2.8.5")
     implementation("androidx.room:room-ktx:2.8.5")
     ksp("androidx.room:room-compiler:2.8.5")
+    // 再生(P1): AndroidX Media3。ExoPlayer = 音を鳴らす本体、session = 通知・ロック画面・Bluetooth の操作との窓口
+    // (docs/再生仕様.txt)。2つは同じ版にそろえること
+    implementation("androidx.media3:media3-exoplayer:1.10.0")
+    implementation("androidx.media3:media3-session:1.10.0")
 }

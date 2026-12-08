@@ -57,6 +57,15 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.material3.Text
+import android.widget.Toast
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // ============================================================
 // 色の定義
@@ -146,15 +155,21 @@ fun MusicPlayerScreen() {
     /** 詳細メニューを開いているかどうか。原文では0か1だったが、実質的な真偽値なので Boolean にした。 */
     var isMenuOpen by remember { mutableStateOf(false) }
 
-    /** 今の再生状態。最初は停止。 */
-    var playback by remember { mutableStateOf(PlaybackState.Stopped) }
-
-    /** 今の曲の楽曲ID。曲が無いときは null。(現時点では画面に使っていない) */
-    var nowSongId by remember { mutableStateOf<Long?>(null) }
-
-    /** 次の曲の楽曲ID。曲が無いときは null。(現時点では画面に使っていない) */
-    var nextSongId by remember { mutableStateOf<Long?>(null) }
     val context = LocalContext.current
+
+    /** 再生の窓口(PlayerConnection.kt)。本当の再生状態は、再生の本体(PlaybackService.kt)が持っている */
+    val player = rememberPlayerConnection()
+
+    /** 今の再生状態(停止・一時停止・再生中)。再生の本体から読む */
+    val playback = player.state
+
+    /** 今の曲の、曲名と好感度(取得するのはこの2つだけ。docs/再生仕様.txt 第5節)。曲が無いときは null */
+    val nowSongId = player.songId
+    val nowPlaying by produceState<NowPlayingInfo?>(initialValue = null, nowSongId) {
+        value = if (nowSongId == null) null else withContext(Dispatchers.IO) {
+            AppDatabase.get(context).songDao().nowPlayingInfo(nowSongId)
+        }
+    }
     
     // 権限のダイアログを出す仕組み
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -224,7 +239,11 @@ fun MusicPlayerScreen() {
         // ============================================================
         // モード0の内容: 常に組み立てておき、モード0以外のときは画面に出さない。
         HiddenWhen(hidden = mode != AppMode.Normal) {
-            NormalModeContent()
+            NormalModeContent(
+                topPad = menuRowHeight,     // 上のバーに隠れない高さ
+                bottomPad = pr * 7,         // 真ん中の再生ボタンより上
+                nowTitle = nowPlaying?.title
+            )
         }
 
         // モード4(情報追加)も同じ。他のモードへ移っても、修正画面の入力途中の内容や
@@ -412,8 +431,8 @@ fun MusicPlayerScreen() {
                 pr = pr,
                 drawIcon = { center, prPx -> drawDiscardIcon(center, prPx) },
             ) {
-                // TODO: 再生を破棄するためのコードをここに書く。
-                // (原文でもまだ何もしない。状態(playback)の変更も今後ここに書く)
+                // 再生をやめて、停止の状態に戻す(状態は再生の本体から自動で読み直される)
+                player.discard()
             }
         }
 
@@ -435,23 +454,27 @@ fun MusicPlayerScreen() {
                 }
             },
         ) {
+            // 状態(playback)は、ここでは書き換えない。再生の本体が変わると、自動で読み直される
             when (playback) {
                 PlaybackState.Stopped -> {
-                    // 新規再生ボタン(停止中に押した)
-                    playback = PlaybackState.Playing
-                    // TODO: 新規で再生を始めるためのコードをここに書く。
+                    // 新規再生ボタン(停止中に押した): 1曲目を選んで鳴らす
+                    player.startNew(onNoSong = {
+                        Toast.makeText(
+                            context,
+                            "再生できる曲がありません(曲の登録と保存場所を確認してください)",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    })
                 }
 
                 PlaybackState.Paused -> {
                     // 継続再生ボタン(一時停止中に押した)
-                    playback = PlaybackState.Playing
-                    // TODO: 再生を再開するためのコードをここに書く。
+                    player.resume()
                 }
 
                 PlaybackState.Playing -> {
                     // 一時停止ボタン(再生中に押した)
-                    playback = PlaybackState.Paused
-                    // TODO: 一時停止するためのコードをここに書く。
+                    player.pause()
                 }
             }
         }
@@ -466,16 +489,8 @@ fun MusicPlayerScreen() {
                 pr = pr,
                 drawIcon = { center, prPx -> drawSkipIcon(center, prPx) },
             ) {
-                playback = PlaybackState.Playing
-                // スキップボタンの onClick の中など
-                notifyIfWins(
-                context = context,
-                strength = 1,
-                title = "スキップしました",
-                text = "次の曲を再生します",
-                notificationId = 1,
-                )
-                // TODO: スキップするためのコードをここに書く。
+                // 次の1曲へ(試しに出していた「スキップしました」の通知は外した。docs/再生仕様.txt 第5節)
+                player.skip()
             }
         }
     }
@@ -687,11 +702,30 @@ private fun NotMadeYet() {
     }
 }
 
-/** モード0(通常)のコンテンツ。他のモードのときも、画面に出さないまま組み立てられ続ける。 */
+/** モード0(通常)のコンテンツ。他のモードのときも、画面に出さないまま組み立てられ続ける。
+ *  一番上に、いま流れている曲の曲名を出す(停止中は出さない)。
+ *  縦スクロールの入れ物に乗せてある(あとで要素を足していく。今は少ないのでスクロールはしない)。
+ *  曲名をタップして「曲の情報を見る」状態にするのは、まだ作っていない(docs/再生仕様.txt 第5節) */
 @Composable
-private fun NormalModeContent() {
-    // TODO: 通常モードの内容をここに書く。
-    NotMadeYet()
+private fun NormalModeContent(topPad: Dp, bottomPad: Dp, nowTitle: String?) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(top = topPad, bottom = bottomPad)
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+    ) {
+        if (nowTitle != null) {
+            Text(
+                if (nowTitle.isEmpty()) "(無題)" else nowTitle,
+                color = AppColors.White,
+                fontSize = 18.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        // TODO: 通常モードの残り(バッグA・B、排出率など。前提書 N1)
+    }
 }
 
 /** モード1(再生リスト)のコンテンツ。 */

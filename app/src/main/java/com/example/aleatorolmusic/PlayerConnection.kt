@@ -1,0 +1,146 @@
+package com.example.aleatorolmusic
+/*
+画面側の、再生の窓口(docs/再生仕様.txt 第4節)。
+・Media3 の MediaController で、再生の本体(PlaybackService.kt)につなぐ
+・「曲があるか」「再生中か(再生するつもりか)」「いまの曲のID」を、Compose の状態として画面に渡す
+・ボタンが押されたら、本体に「新しく始める / 一時停止 / 再開 / 次へ / やめる」を頼む
+
+画面は、この状態を見て表示を変えるだけ。本当の再生状態は本体が持っている
+(画面を閉じても、本体は鳴り続ける。画面を開き直したら、つなぎ直して状態を読み直す)。
+*/
+import android.content.ComponentName
+import android.content.Context
+import android.os.Bundle
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+
+class PlayerConnection(private val context: Context) {
+
+    // ---------- 画面が読む状態 ----------
+
+    /** 曲が入っているか(false = 停止の状態) */
+    var hasSong by mutableStateOf(false)
+        private set
+
+    /** 再生するつもりか(true = 再生中。読み込み中・電話で止まっている間も true のことがある) */
+    var playWhenReady by mutableStateOf(false)
+        private set
+
+    /** いまの曲の楽曲ID。曲が無ければ null */
+    var songId by mutableStateOf<Long?>(null)
+        private set
+
+    /** 画面のボタンの見た目に使う状態(MusicPlayerScreen.kt の PlaybackState) */
+    val state: PlaybackState
+        get() = when {
+            !hasSong -> PlaybackState.Stopped
+            playWhenReady -> PlaybackState.Playing
+            else -> PlaybackState.Paused
+        }
+
+    // ---------- つなぐ・切る ----------
+
+    private var future: ListenableFuture<MediaController>? = null
+    private var controller: MediaController? = null
+
+    // 本体の出来事を受けて、状態を読み直す
+    private val listener = object : Player.Listener {
+        override fun onEvents(player: Player, events: Player.Events) = refresh(player)
+    }
+
+    fun connect() {
+        if (future != null) return
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val f = MediaController.Builder(context, token).buildAsync()
+        future = f
+        // つながったら(画面の処理と同じスレッドで)状態を読む
+        f.addListener({
+            val c = try {
+                f.get()
+            } catch (e: Exception) {
+                null   // つなげなかった(再生ボタンを押しても何も起きない)
+            }
+            if (c != null) {
+                controller = c
+                c.addListener(listener)
+                refresh(c)
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    fun release() {
+        controller?.removeListener(listener)
+        controller = null
+        future?.let { MediaController.releaseFuture(it) }
+        future = null
+    }
+
+    private fun refresh(player: Player) {
+        val item = player.currentMediaItem
+        hasSong = item != null
+        playWhenReady = player.playWhenReady
+        songId = item?.mediaId?.toLongOrNull()
+    }
+
+    // ---------- ボタンからの頼みごと ----------
+
+    // 停止中に ▶: 新しく再生を始める。流せる曲が無かったら onNoSong を呼ぶ
+    fun startNew(onNoSong: () -> Unit) {
+        val c = controller ?: return
+        val result = c.sendCustomCommand(SessionCommand(PLAYBACK_CMD_START, Bundle.EMPTY), Bundle.EMPTY)
+        result.addListener({
+            val started = try {
+                result.get().extras.getBoolean(PLAYBACK_RESULT_STARTED, false)
+            } catch (e: Exception) {
+                false
+            }
+            if (!started) onNoSong()
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    // 再生中に ||: 一時停止
+    fun pause() {
+        controller?.pause()
+    }
+
+    // 一時停止中に ▶: 再開
+    fun resume() {
+        controller?.play()
+    }
+
+    // スキップ: 次の1曲へ(本体が、いつも次の1曲を用意している)
+    fun skip() {
+        controller?.seekToNextMediaItem()
+    }
+
+    // 再生破棄: 再生をやめて、停止の状態に戻す(通知も消える)
+    fun discard() {
+        controller?.let {
+            it.stop()
+            it.clearMediaItems()
+        }
+    }
+}
+
+// 画面で使う: 画面が出ている間だけ、本体につないでおく
+@Composable
+fun rememberPlayerConnection(): PlayerConnection {
+    val context = LocalContext.current.applicationContext
+    val connection = remember { PlayerConnection(context) }
+    DisposableEffect(connection) {
+        connection.connect()
+        onDispose { connection.release() }
+    }
+    return connection
+}

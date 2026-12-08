@@ -75,6 +75,7 @@ fun RegisterScreen(
     var working by remember { mutableStateOf(false) }                       // 移動中・読み込み中
     var refreshTick by remember { mutableStateOf(0) }                       // 増やすと、一覧を読み直す
     var editingReq by remember { mutableStateOf<RegisterRequest?>(null) }   // 登録(修正画面)を開いている曲
+    var batchOpen by remember { mutableStateOf(false) }                     // 一括取り込みの画面を開いているか(BatchImportScreen.kt)
 
     // 許可がまだなら、1秒ごとに確認する(設定画面で許可して戻ってきたら、自動で切り替わる)
     LaunchedEffect(allFiles, active) {
@@ -182,7 +183,18 @@ fun RegisterScreen(
     val d = dirs
     val kind = browser
     val req = editingReq
-    if (req != null) {
+    if (batchOpen && d != null) {
+        // 一括取り込みの画面。閉じたら一覧を読み直す(入力の曲が減っているので)
+        BatchImportScreen(
+            dirs = d,
+            contentPadding = contentPadding,
+            active = active,
+            onClose = {
+                batchOpen = false
+                refreshTick += 1
+            }
+        )
+    } else if (req != null) {
         // 登録の修正画面。曲が変わったら作り直す(key)。保存に成功しても、保存せず戻っても、一覧に戻る
         key(req.source.absolutePath) {
             SongEditScreen(
@@ -320,6 +332,12 @@ fun RegisterScreen(
                                 AppButton(
                                     "ファイルを選んで入力フォルダへ移す",
                                     { browser = BrowserKind.Files },
+                                    Modifier.fillMaxWidth(),
+                                    enabled = !working
+                                )
+                                AppButton(
+                                    "一括取り込み(入力の曲をまとめて登録)",
+                                    { batchOpen = true },
                                     Modifier.fillMaxWidth(),
                                     enabled = !working
                                 )

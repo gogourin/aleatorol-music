@@ -32,6 +32,14 @@ interface ArtistDao {
     @Query("SELECT artistId FROM artist_name WHERE normName = :norm LIMIT 1")
     suspend fun findByNorm(norm: String): Long?
 
+    // この normName の名義を持つ作者を全部(一括取り込みの自動の紐づけ用。2人以上なら「迷う」)
+    @Query("SELECT DISTINCT artistId FROM artist_name WHERE normName = :norm ORDER BY artistId")
+    suspend fun idsByNorm(norm: String): List<Long>
+
+    // その作者が今もあるか(一括取り込みの「追加の作者」が、統合などで消えていないかの確認)
+    @Query("SELECT EXISTS(SELECT 1 FROM artist WHERE id = :id)")
+    suspend fun artistExists(id: Long): Boolean
+
     @Query("SELECT COUNT(*) FROM song")
     suspend fun songCount(): Int
 

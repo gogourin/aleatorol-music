@@ -1,0 +1,581 @@
+package com.example.aleatorolmusic
+/*
+一括取り込みの画面(前提書の I1。仕様は docs/一括取り込み仕様.txt)。登録モードの[一括取り込み]から開く。
+中身(ルール・1曲分の決定・実行)は BatchImport.kt。
+
+画面の流れ:
+  ① 対象のフォルダ(入力の中から1つ。下のフォルダも全部見る)
+  ② ルール(曲度・カバー・歌詞・コンテンツの個数ごとの関係性・■もタグも無いとき・追加の作者)
+  ③ [下見] … 何も変えずに、1曲ずつ「登録する/出力へ送る(理由)」を出す
+  ④ [実行] … 1曲ずつ登録する。進み具合と[中断]。実行中は画面を消さない(keepScreenOn)
+  ⑤ 結果   … 登録した曲数、出力へ送った曲数(理由ごと)、入力に残った曲
+
+開いたときに、置き場に DB にない曲(前の取り込みが途中で落ちた跡かもしれない)があれば、入力へ戻すかを聞く。
+勝手には戻さない(尋常ならざるモードの「DBにない曲を入力へ吐き出す」と同じ処理を、[戻す]を押したときだけ)。
+
+active = いま見えているか(隠れている間は、戻るボタンに反応しない)。
+*/
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+/** 下見の1行 */
+private class PreviewRow(val file: File, val plan: BatchPlan)
+
+/** 下見の結果。作ったときのフォルダとルールも持つ(変わったら、下見はやり直し) */
+private class Preview(val folder: File, val rules: BatchRules, val rows: List<PreviewRow>)
+
+/** 実行の結果(途中経過も、これで出す) */
+private data class RunState(
+    val total: Int,
+    val done: Int = 0,
+    val registered: Int = 0,
+    val skipped: Map<BatchSkipReason, Int> = emptyMap(),
+    val stuck: List<String> = emptyList(),   // 入力に残った曲(名前と理由)
+    val current: String = "",
+    val finished: Boolean = false,
+    val message: String? = null,             // 止まった理由など
+    val logFolder: String = ""
+)
+
+/** 開いているダイアログ */
+private sealed class BatchDialog {
+    /** 関係性を選ぶ(many = true なら「2個以上」の欄) */
+    class Relation(val many: Boolean) : BatchDialog()
+    /** 追加の作者を探す */
+    object AuthorSearch : BatchDialog()
+    /** 選んだ作者の役割を選ぶ */
+    class Role(val candidate: ArtistCandidate) : BatchDialog()
+}
+
+@Composable
+fun BatchImportScreen(
+    dirs: StorageDirs,
+    contentPadding: PaddingValues,
+    active: Boolean,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+    val db = remember { AppDatabase.get(context) }
+    val scope = rememberCoroutineScope()
+    val view = LocalView.current
+
+    // ---------- 状態 ----------
+    var rules by remember { mutableStateOf(loadBatchRules(context)) }
+    var folder by remember { mutableStateOf(dirs.input) }
+    var browsing by remember { mutableStateOf(false) }                  // フォルダ選びの画面を開いているか
+    var preview by remember { mutableStateOf<Preview?>(null) }
+    var previewing by remember { mutableStateOf(false) }                // 下見の最中
+    var previewCount by remember { mutableStateOf(0) }                  // 下見で読んだ曲数(進み具合)
+    var runState by remember { mutableStateOf<RunState?>(null) }        // 実行中・実行後
+    var cancelRequested by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var dialog by remember { mutableStateOf<BatchDialog?>(null) }
+    var orphans by remember { mutableStateOf<OrphanScan?>(null) }       // 開いたときに見つかった、DB にない曲
+    var relationChoices by remember { mutableStateOf<List<String>>(emptyList()) }
+    var roleChoices by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    val running = runState?.let { !it.finished } ?: false
+
+    /** ルールを変えたら、すぐ覚えておく(次に開いたときも同じルール) */
+    fun changeRules(r: BatchRules) {
+        rules = r
+        saveBatchRules(context, r)
+    }
+
+    // 開いたとき: 選択肢を読み、置き場の DB にない曲を数える(数えるだけ。戻すのは[戻す]を押したとき)
+    LaunchedEffect(Unit) {
+        try {
+            // 関係性の選択肢には「不明」も入れる(2個以上のときなどに使う)
+            relationChoices = (loadChoices(context, CHOICE_KEY_RELATION) + "不明").distinctBy { normalizeName(it) }
+            roleChoices = mergeUsedChoices(context, CHOICE_KEY_ROLE, emptyList())
+            val scan = withContext(Dispatchers.IO) { scanOrphans(db, dirs) }
+            if (scan.orphans.isNotEmpty() || scan.temps.isNotEmpty()) orphans = scan
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            message = "読み込みに失敗しました: ${e.message}"
+        }
+    }
+
+    // 実行中は画面を消さない(消えるとアプリが止められて、取り込みも止まるため)
+    DisposableEffect(running) {
+        view.keepScreenOn = running
+        onDispose { view.keepScreenOn = false }
+    }
+
+    // 戻るボタン: フォルダ選びは FileBrowser が受け持つ。実行中は何もしない
+    BackHandler(enabled = active && !browsing && dialog == null) {
+        if (!running && !previewing) onClose()
+    }
+
+    // ---------- 下見 ----------
+    fun startPreview() {
+        val f = folder
+        val r = rules
+        previewing = true
+        previewCount = 0
+        message = null
+        runState = null
+        scope.launch {
+            try {
+                val rows = withContext(Dispatchers.IO) {
+                    val files = listAudioFilesRecursive(f)
+                    files.map { file ->
+                        val plan = try {
+                            planBatchSong(db, file, r)
+                        } catch (e: BatchRuleException) {
+                            throw e
+                        } catch (e: Exception) {
+                            BatchPlan.Skip(BatchSkipReason.Failed, "読み取れません: ${e.message}")
+                        }
+                        previewCount += 1
+                        PreviewRow(file, plan)
+                    }
+                }
+                preview = Preview(f, r, rows)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "下見できません: ${e.message}"
+            } finally {
+                previewing = false
+            }
+        }
+    }
+
+    // ---------- 実行 ----------
+    fun startRun() {
+        val p = preview ?: return
+        cancelRequested = false
+        message = null
+        scope.launch {
+            val files = withContext(Dispatchers.IO) { listAudioFilesRecursive(p.folder) }
+            val log = BatchLog(dirs, System.currentTimeMillis())
+            var st = RunState(total = files.size, logFolder = dirs.toRelativePath(log.folder) ?: log.folder.path)
+            runState = st
+            try {
+                for (file in files) {
+                    if (cancelRequested) {
+                        st = st.copy(current = "", finished = true, message = "中断しました(残りは入力に残っています)")
+                        break
+                    }
+                    st = st.copy(current = file.name)
+                    runState = st
+                    val o = withContext(Dispatchers.IO) { runBatchSong(context, db, dirs, file, p.rules, log) }
+                    st = when (o) {
+                        BatchOutcome.Registered -> st.copy(done = st.done + 1, registered = st.registered + 1)
+                        is BatchOutcome.Skipped -> st.copy(
+                            done = st.done + 1,
+                            skipped = st.skipped + (o.reason to ((st.skipped[o.reason] ?: 0) + 1))
+                        )
+                        is BatchOutcome.Stuck -> st.copy(done = st.done + 1, stuck = st.stuck + "${file.name}: ${o.detail}")
+                    }
+                    runState = st
+                }
+                if (!st.finished) st = st.copy(current = "", finished = true, message = "終わりました")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                st = st.copy(current = "", finished = true, message = "止まりました: ${e.message}(残りは入力に残っています)")
+            }
+            runState = st
+            preview = null   // 入力の中身が変わったので、下見はやり直し
+        }
+    }
+
+    // ============================================================
+    // 表示
+    // ============================================================
+    if (browsing) {
+        FileBrowser(
+            title = "取り込むフォルダを選んでください(入力の中)",
+            mode = BrowserMode.Folder,
+            volumeRoots = storageVolumeRoots(context),
+            startDir = dirs.input,
+            contentPadding = contentPadding,
+            onCancel = { browsing = false },
+            onPickFolder = { f ->
+                browsing = false
+                if (dirs.isInInput(f)) {
+                    folder = f
+                    preview = null
+                } else {
+                    message = "入力フォルダの中から選んでください"
+                }
+            },
+            backEnabled = active
+        )
+        return
+    }
+
+    val p = preview
+    // 下見を作ったあとにフォルダかルールを変えたら、その下見は使えない
+    val previewValid = p != null && p.folder == folder && p.rules == rules
+    val locked = running || previewing   // 実行中・下見中は、ルールを変えられない
+
+    LazyColumn(
+        Modifier
+            .fillMaxSize()
+            .background(AppColors.Black)
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(
+            top = contentPadding.calculateTopPadding() + 8.dp,
+            bottom = contentPadding.calculateBottomPadding() + 16.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppButton("←", { onClose() }, enabled = !locked)
+                Text("一括取り込み", color = AppColors.White, fontSize = 18.sp, modifier = Modifier.padding(top = 8.dp))
+            }
+        }
+
+        // ---------- ① 対象のフォルダ ----------
+        item {
+            Column {
+                FieldLabel("取り込むフォルダ(下のフォルダも全部)")
+                Text(
+                    folder.relativeToOrNull(dirs.root)?.path ?: folder.path,
+                    color = AppColors.DarkWhite, fontSize = 13.sp
+                )
+                AppButton("フォルダを選ぶ", { browsing = true }, enabled = !locked)
+            }
+        }
+
+        // ---------- ② ルール ----------
+        item {
+            Column {
+                FieldLabel("曲度")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (v in listOf<Int?>(null, 0, 1, 2, 3)) {
+                        ChoiceChip(v?.toString() ?: "NULL", rules.songness == v, !locked) {
+                            changeRules(rules.copy(songness = v))
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Column {
+                FieldLabel("カバーかどうか")
+                for (c in BatchCover.values()) {
+                    RadioRow(c.label, rules.cover == c) { if (!locked) changeRules(rules.copy(cover = c)) }
+                }
+            }
+        }
+        item {
+            Column {
+                FieldLabel("歌詞の状態")
+                RadioRow("不明(未確認)に固定", !rules.lyricsNone) { if (!locked) changeRules(rules.copy(lyricsNone = false)) }
+                RadioRow("なし(歌詞が存在しない)に固定", rules.lyricsNone) { if (!locked) changeRules(rules.copy(lyricsNone = true)) }
+            }
+        }
+        item {
+            Column {
+                FieldLabel("コンテンツ(ファイル名から読めた個数ごと)")
+                Text("0個のとき", color = AppColors.DarkWhite, fontSize = 13.sp)
+                RadioRow("そのまま登録", rules.zeroContentOk) { if (!locked) changeRules(rules.copy(zeroContentOk = true)) }
+                RadioRow("登録せず出力へ", !rules.zeroContentOk) { if (!locked) changeRules(rules.copy(zeroContentOk = false)) }
+                RelationLine("1個のとき", rules.oneRelation, !locked) { dialog = BatchDialog.Relation(many = false) }
+                RelationLine("2個以上のとき(全部に同じ関係性)", rules.manyRelation, !locked) {
+                    dialog = BatchDialog.Relation(many = true)
+                }
+            }
+        }
+        item {
+            Column {
+                FieldLabel("■が無く、タグにアーティストも無いとき")
+                for (n in BatchNoAuthor.values()) {
+                    RadioRow(n.label, rules.noAuthor == n) { if (!locked) changeRules(rules.copy(noAuthor = n)) }
+                }
+            }
+        }
+        item {
+            Column {
+                FieldLabel("追加の作者(全部の曲に付ける)")
+                if (rules.extraAuthors.isEmpty()) {
+                    Text("なし", color = AppColors.DarkWhite, fontSize = 13.sp)
+                }
+                for (e in rules.extraAuthors) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "${e.label}(${e.role})",
+                            color = AppColors.White,
+                            modifier = Modifier.weight(1f).padding(top = 8.dp)
+                        )
+                        AppButton("外す", {
+                            changeRules(rules.copy(extraAuthors = rules.extraAuthors - e))
+                        }, enabled = !locked, red = true, compact = true)
+                    }
+                }
+                AppButton("作者を足す", { dialog = BatchDialog.AuthorSearch }, enabled = !locked)
+            }
+        }
+
+        // ---------- ③ 下見 と ④ 実行 ----------
+        item {
+            Column {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    AppButton(if (previewing) "下見中… $previewCount" else "下見", { startPreview() }, enabled = !locked)
+                    AppButton("実行", { startRun() }, enabled = !locked && previewValid)
+                }
+                message?.let { Text(it, color = AppColors.White, modifier = Modifier.padding(top = 8.dp)) }
+            }
+        }
+
+        // 実行中・実行後
+        runState?.let { st ->
+            item {
+                Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        if (st.finished) (st.message ?: "終わりました") else "実行中… ${st.done} / ${st.total}",
+                        color = AppColors.White
+                    )
+                    if (!st.finished && st.current.isNotEmpty()) {
+                        Text(st.current, color = AppColors.DarkWhite, fontSize = 13.sp)
+                    }
+                    Text("登録した: ${st.registered}曲", color = AppColors.White)
+                    for ((reason, n) in st.skipped) {
+                        Text("出力へ(${reason.folder}): ${n}曲", color = AppColors.White)
+                    }
+                    if (st.stuck.isNotEmpty()) {
+                        Text("入力に残った: ${st.stuck.size}曲", color = AppColors.White)
+                        for (s in st.stuck) Text("・$s", color = AppColors.DarkWhite, fontSize = 13.sp)
+                    }
+                    Text("記録: ${st.logFolder}/記録.txt", color = AppColors.DarkWhite, fontSize = 12.sp)
+                    if (!st.finished) {
+                        AppButton(
+                            if (cancelRequested) "この曲が終わったら止めます" else "中断",
+                            { cancelRequested = true },
+                            enabled = !cancelRequested,
+                            red = true
+                        )
+                    }
+                }
+            }
+        }
+
+        // 下見の結果
+        if (p != null && runState == null) {
+            val regs = p.rows.count { it.plan is BatchPlan.Register }
+            val skips = p.rows.mapNotNull { (it.plan as? BatchPlan.Skip)?.reason }.groupingBy { it }.eachCount()
+            item {
+                Column(Modifier.padding(top = 8.dp)) {
+                    if (!previewValid) {
+                        Text("フォルダかルールが変わりました。もう一度[下見]してください。", color = AppColors.White)
+                    }
+                    Text("全部で ${p.rows.size}曲 / 登録する: ${regs}曲", color = AppColors.White)
+                    for ((reason, n) in skips) Text("出力へ(${reason.folder}): ${n}曲", color = AppColors.White)
+                }
+            }
+            items(p.rows, key = { it.file.absolutePath }) { row ->
+                val rel = row.file.relativeToOrNull(p.folder)?.path ?: row.file.name
+                val text = when (val plan = row.plan) {
+                    is BatchPlan.Register -> "→ 登録: " + plan.summary
+                    is BatchPlan.Skip -> "→ 出力へ(${plan.reason.folder}): ${plan.detail}"
+                }
+                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                    Text(rel, color = AppColors.White, fontSize = 13.sp)
+                    Text(text, color = AppColors.DarkWhite, fontSize = 12.sp)
+                }
+            }
+        }
+    }
+
+    // ---------- ダイアログ ----------
+    when (val d = dialog) {
+        null -> {}
+        is BatchDialog.Relation -> PickDialog(
+            title = if (d.many) "2個以上のときの関係性" else "1個のときの関係性",
+            options = listOf<String?>(null) + relationChoices,
+            label = { it ?: "登録せず出力へ" },
+            onPick = { v ->
+                changeRules(if (d.many) rules.copy(manyRelation = v) else rules.copy(oneRelation = v))
+                dialog = null
+            },
+            onCancel = { dialog = null }
+        )
+        BatchDialog.AuthorSearch -> AuthorSearchDialog(
+            db = db,
+            onPick = { c -> dialog = BatchDialog.Role(c) },
+            onCancel = { dialog = null }
+        )
+        is BatchDialog.Role -> PickDialog(
+            title = "「${d.candidate.names.firstOrNull() ?: ""}」の役割",
+            options = roleChoices,
+            label = { it },
+            onPick = { role ->
+                val e = BatchExtraAuthor(d.candidate.artistId, d.candidate.names.firstOrNull() ?: "", role)
+                if (e !in rules.extraAuthors) changeRules(rules.copy(extraAuthors = rules.extraAuthors + e))
+                dialog = null
+            },
+            onCancel = { dialog = null }
+        )
+    }
+
+    // 開いたときに見つかった、置き場の DB にない曲
+    orphans?.let { scan ->
+        AlertDialog(
+            onDismissRequest = { orphans = null },
+            containerColor = AppColors.Black,
+            title = { Text("DBにない曲があります", color = AppColors.White) },
+            text = {
+                Text(
+                    "置き場に、DBにない曲が ${scan.orphans.size}個 あります" +
+                        (if (scan.temps.isNotEmpty()) "(途中のファイル ${scan.temps.size}個も)" else "") + "。\n" +
+                        "前の取り込みが途中で止まったのかもしれません。入力へ戻してから始めますか?\n" +
+                        "(バックアップを戻す予定などで、そのままにしたいときは[そのまま])",
+                    color = AppColors.White
+                )
+            },
+            confirmButton = {
+                AppButton("戻す", {
+                    orphans = null
+                    scope.launch {
+                        message = try {
+                            val r = withContext(Dispatchers.IO) { releaseOrphans(db, dirs) }
+                            "入力へ戻しました: ${r.released}曲" + (if (r.failed > 0) " / 戻せなかった: ${r.failed}曲" else "")
+                        } catch (e: Exception) {
+                            "戻せませんでした: ${e.message}"
+                        }
+                    }
+                })
+            },
+            dismissButton = { AppButton("そのまま", { orphans = null }) }
+        )
+    }
+}
+
+/** 小さな選択ボタン(曲度の NULL / 0〜3)。選んでいるものは塗りつぶす */
+@Composable
+private fun ChoiceChip(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    AppButtonFrame(
+        onClick = onClick,
+        modifier = Modifier,
+        enabled = enabled,
+        red = false,
+        compact = true
+    ) {
+        Text(
+            (if (selected) "● " else "○ ") + label,
+            color = if (enabled) AppColors.White else AppColors.DarkWhite
+        )
+    }
+}
+
+/** コンテンツの個数ごとの関係性の1行。押すと選ぶダイアログ */
+@Composable
+private fun RelationLine(title: String, relation: String?, enabled: Boolean, onClick: () -> Unit) {
+    Text(title, color = AppColors.DarkWhite, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            relation?.let { "関係性「$it」で登録" } ?: "登録せず出力へ",
+            color = AppColors.White,
+            modifier = Modifier.weight(1f).padding(top = 8.dp)
+        )
+        AppButton("変える", onClick, enabled = enabled, compact = true)
+    }
+}
+
+/** 一覧から1つ選ぶダイアログ */
+@Composable
+private fun <T> PickDialog(
+    title: String,
+    options: List<T>,
+    label: (T) -> String,
+    onPick: (T) -> Unit,
+    onCancel: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = AppColors.Black,
+        title = { Text(title, color = AppColors.White) },
+        text = {
+            Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                for (o in options) {
+                    Text(
+                        label(o),
+                        color = AppColors.White,
+                        modifier = Modifier.fillMaxWidth().clickable { onPick(o) }.padding(vertical = 10.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = { AppButton("キャンセル", onCancel) }
+    )
+}
+
+/** 既存の作者を名前で探して1人選ぶダイアログ(新しい作者は作れない) */
+@Composable
+private fun AuthorSearchDialog(db: AppDatabase, onPick: (ArtistCandidate) -> Unit, onCancel: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<ArtistCandidate>?>(null) }
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = AppColors.Black,
+        title = { Text("作者を探す", color = AppColors.White) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                EditTextField(value = text, onValueChange = { text = it }, severity = null)
+                AppButton("探す", {
+                    scope.launch {
+                        results = withContext(Dispatchers.IO) {
+                            searchArtistCandidates(db, text, emptyList()).take(CANDIDATE_LIMIT)
+                        }
+                    }
+                }, enabled = !isBlankName(text))
+                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
+                    val r = results
+                    if (r != null && r.isEmpty()) Text("見つかりません", color = AppColors.DarkWhite)
+                    for (c in r.orEmpty()) {
+                        if (c.artistId == UNKNOWN_ARTIST_ID) continue   // 「不明」は追加の作者にしない
+                        Text(
+                            c.names.joinToString(" / ") + "(ID ${c.artistId}・${c.songCount}曲)",
+                            color = AppColors.White,
+                            modifier = Modifier.fillMaxWidth().clickable { onPick(c) }.padding(vertical = 10.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { AppButton("キャンセル", onCancel) }
+    )
+}

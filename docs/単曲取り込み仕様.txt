@@ -88,7 +88,7 @@ AudioConvert(wav/flacからm4aへ)、Registrar(登録・孤児回収・初期値
 変更: AndroidManifest.xml(権限追加)、SongDao(allFilePaths, idsWithTitleIn, idsWithAliasIn)、
 SongEditSave(saveSongDetails を切り出し)、SongEditCheck(重複の注意 same-song)、
 SongEditScreen(register 引数で登録モードに対応)、MusicPlayerScreen(登録モードの画面)、MainActivity(元の3タブ)
-Importer.kt(DBの試験用の仮実装)は変更なし。
+Importer.kt(DBの試験用の仮実装)は変更なし(のちに I1 で削除)。
 
 ## 10. 残課題
 - 設定画面(未作成)。項目: タグ(ジャケット等)を除去するか、AACのビットレート。値の保存側(AppSettings)はできている。

@@ -78,6 +78,10 @@ private sealed class BatchDialog {
     object AuthorSearch : BatchDialog()
     /** 選んだ作者の役割を選ぶ */
     class Role(val candidate: ArtistCandidate) : BatchDialog()
+    /** 追加のコンテンツを探す */
+    object ContentSearch : BatchDialog()
+    /** 選んだコンテンツの関係性を選ぶ(candidate.artistId にコンテンツのIDが入っている) */
+    class ContentRelation(val candidate: ArtistCandidate) : BatchDialog()
 }
 
 @Composable
@@ -109,6 +113,22 @@ fun BatchImportScreen(
 
     val running = runState?.let { !it.finished } ?: false
 
+    /**
+     * 選択肢のリストに新しい値を足す(修正画面の「追加」と同じリストに入る)。
+     * 足せた、またはもう同じものがあれば、リストの中の表記を返す。空なら null
+     */
+    fun addNewChoice(key: String, text: String): String? {
+        val r = addChoice(context, key, text)
+        if (r == AddChoiceResult.Empty) return null
+        val list = loadChoices(context, key)
+        if (key == CHOICE_KEY_RELATION) {
+            relationChoices = (list + relationChoices + "不明").distinctBy { normalizeName(it) }
+        } else {
+            roleChoices = (list + roleChoices).distinctBy { normalizeName(it) }
+        }
+        return list.firstOrNull { normalizeName(it) == normalizeName(text) } ?: text.trim()
+    }
+
     /** ルールを変えたら、すぐ覚えておく(次に開いたときも同じルール) */
     fun changeRules(r: BatchRules) {
         rules = r
@@ -118,9 +138,14 @@ fun BatchImportScreen(
     // 開いたとき: 選択肢を読み、置き場の DB にない曲を数える(数えるだけ。戻すのは[戻す]を押したとき)
     LaunchedEffect(Unit) {
         try {
+            // 選択肢は、修正画面と同じく「保存してあるリスト+DB で実際に使われている値」。
+            // (以前は保存してあるリストだけを読んでいたので、「ゲームに収録」などが出てこないことがあった)
             // 関係性の選択肢には「不明」も入れる(2個以上のときなどに使う)
-            relationChoices = (loadChoices(context, CHOICE_KEY_RELATION) + "不明").distinctBy { normalizeName(it) }
-            roleChoices = mergeUsedChoices(context, CHOICE_KEY_ROLE, emptyList())
+            val usedRelations = withContext(Dispatchers.IO) { db.contentDao().distinctRelations() }
+            val usedRoles = withContext(Dispatchers.IO) { db.artistDao().distinctRoles() }
+            relationChoices = (mergeUsedChoices(context, CHOICE_KEY_RELATION, usedRelations) + "不明")
+                .distinctBy { normalizeName(it) }
+            roleChoices = mergeUsedChoices(context, CHOICE_KEY_ROLE, usedRoles)
             val scan = withContext(Dispatchers.IO) { scanOrphans(db, dirs) }
             if (scan.orphans.isNotEmpty() || scan.temps.isNotEmpty()) orphans = scan
         } catch (e: CancellationException) {
@@ -345,6 +370,33 @@ fun BatchImportScreen(
                 AppButton("作者を足す", { dialog = BatchDialog.AuthorSearch }, enabled = !locked)
             }
         }
+        item {
+            Column {
+                FieldLabel("追加のコンテンツ(全部の曲に付ける)")
+                Text(
+                    "上の「個数ごと」は、ファイル名から読めたコンテンツだけを数えます。\n" +
+                        "ファイル名にも同じコンテンツがあれば、ここで選んだ関係性になります。",
+                    color = AppColors.DarkWhite,
+                    fontSize = 12.sp
+                )
+                if (rules.extraContents.isEmpty()) {
+                    Text("なし", color = AppColors.DarkWhite, fontSize = 13.sp)
+                }
+                for (e in rules.extraContents) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "${e.label}[${e.relation}]",
+                            color = AppColors.White,
+                            modifier = Modifier.weight(1f).padding(top = 8.dp)
+                        )
+                        AppButton("外す", {
+                            changeRules(rules.copy(extraContents = rules.extraContents - e))
+                        }, enabled = !locked, red = true, compact = true)
+                    }
+                }
+                AppButton("コンテンツを足す", { dialog = BatchDialog.ContentSearch }, enabled = !locked)
+            }
+        }
 
         // ---------- ③ 下見 と ④ 実行 ----------
         item {
@@ -430,13 +482,52 @@ fun BatchImportScreen(
                 changeRules(if (d.many) rules.copy(manyRelation = v) else rules.copy(oneRelation = v))
                 dialog = null
             },
+            onAdd = { text ->
+                addNewChoice(CHOICE_KEY_RELATION, text)?.let { v ->
+                    changeRules(if (d.many) rules.copy(manyRelation = v) else rules.copy(oneRelation = v))
+                    dialog = null
+                }
+            },
             onCancel = { dialog = null }
         )
-        BatchDialog.AuthorSearch -> AuthorSearchDialog(
-            db = db,
+        BatchDialog.AuthorSearch -> NameSearchDialog(
+            title = "作者を探す",
+            search = { text ->
+                withContext(Dispatchers.IO) {
+                    searchArtistCandidates(db, text, emptyList())
+                        .filter { it.artistId != UNKNOWN_ARTIST_ID }   // 「不明」は追加の作者にしない
+                        .take(CANDIDATE_LIMIT)
+                }
+            },
             onPick = { c -> dialog = BatchDialog.Role(c) },
             onCancel = { dialog = null }
         )
+        BatchDialog.ContentSearch -> NameSearchDialog(
+            title = "コンテンツを探す",
+            search = { text ->
+                withContext(Dispatchers.IO) {
+                    // 修正画面の🔍と同じ並べ方(全コンテンツの索引を作って、名前の近いものから)
+                    rankContentCandidates(text, emptyList(), loadContentIndex(db)).take(CANDIDATE_LIMIT)
+                }
+            },
+            onPick = { c -> dialog = BatchDialog.ContentRelation(c) },
+            onCancel = { dialog = null }
+        )
+        is BatchDialog.ContentRelation -> {
+            fun pick(relation: String) {
+                val e = BatchExtraContent(d.candidate.artistId, d.candidate.names.firstOrNull() ?: "", relation)
+                if (e !in rules.extraContents) changeRules(rules.copy(extraContents = rules.extraContents + e))
+                dialog = null
+            }
+            PickDialog(
+                title = "「${d.candidate.names.firstOrNull() ?: ""}」の関係性",
+                options = relationChoices,
+                label = { it },
+                onPick = { pick(it) },
+                onAdd = { text -> addNewChoice(CHOICE_KEY_RELATION, text)?.let { pick(it) } },
+                onCancel = { dialog = null }
+            )
+        }
         is BatchDialog.Role -> PickDialog(
             title = "「${d.candidate.names.firstOrNull() ?: ""}」の役割",
             options = roleChoices,
@@ -445,6 +536,13 @@ fun BatchImportScreen(
                 val e = BatchExtraAuthor(d.candidate.artistId, d.candidate.names.firstOrNull() ?: "", role)
                 if (e !in rules.extraAuthors) changeRules(rules.copy(extraAuthors = rules.extraAuthors + e))
                 dialog = null
+            },
+            onAdd = { text ->
+                addNewChoice(CHOICE_KEY_ROLE, text)?.let { role ->
+                    val e = BatchExtraAuthor(d.candidate.artistId, d.candidate.names.firstOrNull() ?: "", role)
+                    if (e !in rules.extraAuthors) changeRules(rules.copy(extraAuthors = rules.extraAuthors + e))
+                    dialog = null
+                }
             },
             onCancel = { dialog = null }
         )
@@ -514,21 +612,32 @@ private fun RelationLine(title: String, relation: String?, enabled: Boolean, onC
     }
 }
 
-/** 一覧から1つ選ぶダイアログ */
+/**
+ * 一覧から1つ選ぶダイアログ。
+ * onAdd を渡すと、下に入力欄と[追加して選ぶ]が出る(一覧に無い関係性・役割を、その場で足して選ぶ)
+ */
 @Composable
 private fun <T> PickDialog(
     title: String,
     options: List<T>,
     label: (T) -> String,
     onPick: (T) -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onAdd: ((String) -> Unit)? = null
 ) {
+    var newText by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onCancel,
         containerColor = AppColors.Black,
         title = { Text(title, color = AppColors.White) },
         text = {
             Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState())) {
+                if (onAdd != null) {
+                    // 入力欄は一覧の上に置く(一覧が長くても、スクロールせずに使えるように)
+                    Text("一覧に無いものを足す", color = AppColors.DarkWhite, fontSize = 12.sp)
+                    EditTextField(value = newText, onValueChange = { newText = it }, severity = null)
+                    AppButton("追加して選ぶ", { onAdd(newText) }, enabled = !isBlankName(newText), compact = true)
+                }
                 for (o in options) {
                     Text(
                         label(o),
@@ -542,31 +651,35 @@ private fun <T> PickDialog(
     )
 }
 
-/** 既存の作者を名前で探して1人選ぶダイアログ(新しい作者は作れない) */
+/**
+ * 既存の作者・コンテンツを名前で探して1つ選ぶダイアログ(新しく作ることはできない)。
+ * search に、入力した文字から候補を探す処理を渡す(作者用・コンテンツ用で違う)。
+ * コンテンツの候補も ArtistCandidate を流用している(artistId の欄にコンテンツのIDが入る)
+ */
 @Composable
-private fun AuthorSearchDialog(db: AppDatabase, onPick: (ArtistCandidate) -> Unit, onCancel: () -> Unit) {
+private fun NameSearchDialog(
+    title: String,
+    search: suspend (String) -> List<ArtistCandidate>,
+    onPick: (ArtistCandidate) -> Unit,
+    onCancel: () -> Unit
+) {
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf("") }
     var results by remember { mutableStateOf<List<ArtistCandidate>?>(null) }
     AlertDialog(
         onDismissRequest = onCancel,
         containerColor = AppColors.Black,
-        title = { Text("作者を探す", color = AppColors.White) },
+        title = { Text(title, color = AppColors.White) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 EditTextField(value = text, onValueChange = { text = it }, severity = null)
                 AppButton("探す", {
-                    scope.launch {
-                        results = withContext(Dispatchers.IO) {
-                            searchArtistCandidates(db, text, emptyList()).take(CANDIDATE_LIMIT)
-                        }
-                    }
+                    scope.launch { results = search(text) }
                 }, enabled = !isBlankName(text))
                 Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
                     val r = results
                     if (r != null && r.isEmpty()) Text("見つかりません", color = AppColors.DarkWhite)
                     for (c in r.orEmpty()) {
-                        if (c.artistId == UNKNOWN_ARTIST_ID) continue   // 「不明」は追加の作者にしない
                         Text(
                             c.names.joinToString(" / ") + "(ID ${c.artistId}・${c.songCount}曲)",
                             color = AppColors.White,

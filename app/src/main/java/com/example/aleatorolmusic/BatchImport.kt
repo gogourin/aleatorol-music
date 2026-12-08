@@ -55,6 +55,16 @@ enum class BatchNoAuthor(val label: String) {
 data class BatchExtraAuthor(val artistId: Long, val label: String, val role: String)
 
 /**
+ * 全部の曲に付ける「追加のコンテンツ」1つ(例:「全部 Arcaea に『ゲームに収録』の曲」)。
+ * @param contentId コンテンツのID(検索して選んだ既存のコンテンツ)
+ * @param label     画面に出す名前(選んだときの名前)
+ * @param relation  関係性
+ * ファイル名から読んだコンテンツの個数(0個・1個・2個以上のルール)には、数えない。
+ * ファイル名にも同じコンテンツがあれば、追加のコンテンツの関係性のほうを使う(ファイル名の側の行は付けない)。
+ */
+data class BatchExtraContent(val contentId: Long, val label: String, val relation: String)
+
+/**
  * 取り込みのルール。
  * @param songness       曲度。null = NULL(未評価)
  * @param cover          カバーかどうか
@@ -64,6 +74,7 @@ data class BatchExtraAuthor(val artistId: Long, val label: String, val role: Str
  * @param manyRelation   コンテンツが2個以上のときの関係性(全部に同じものを付ける)。null = 出力へ
  * @param noAuthor       ■が無く、タグにアーティストも無いときの扱い
  * @param extraAuthors   全部の曲に付ける作者
+ * @param extraContents  全部の曲に付けるコンテンツ
  */
 data class BatchRules(
     val songness: Int? = null,
@@ -73,7 +84,8 @@ data class BatchRules(
     val oneRelation: String? = null,
     val manyRelation: String? = null,
     val noAuthor: BatchNoAuthor = BatchNoAuthor.Output,
-    val extraAuthors: List<BatchExtraAuthor> = emptyList()
+    val extraAuthors: List<BatchExtraAuthor> = emptyList(),
+    val extraContents: List<BatchExtraContent> = emptyList()
 )
 
 // ---------- 前回のルールを覚えておく(設定の保存場所。名前を付けての保存はしない) ----------
@@ -87,6 +99,7 @@ fun loadBatchRules(context: Context): BatchRules {
     return try {
         val o = JSONObject(text)
         val extras = o.optJSONArray("extraAuthors") ?: JSONArray()
+        val extraCs = o.optJSONArray("extraContents") ?: JSONArray()   // 古い保存には無い → 空
         BatchRules(
             songness = if (o.isNull("songness")) null else o.getInt("songness"),
             cover = BatchCover.valueOf(o.optString("cover", BatchCover.FromName.name)),
@@ -98,6 +111,10 @@ fun loadBatchRules(context: Context): BatchRules {
             extraAuthors = (0 until extras.length()).map {
                 val e = extras.getJSONObject(it)
                 BatchExtraAuthor(e.getLong("id"), e.getString("label"), e.getString("role"))
+            },
+            extraContents = (0 until extraCs.length()).map {
+                val e = extraCs.getJSONObject(it)
+                BatchExtraContent(e.getLong("id"), e.getString("label"), e.getString("relation"))
             }
         )
     } catch (e: Exception) {
@@ -119,6 +136,11 @@ fun saveBatchRules(context: Context, r: BatchRules) {
         arr.put(JSONObject().put("id", e.artistId).put("label", e.label).put("role", e.role))
     }
     o.put("extraAuthors", arr)
+    val carr = JSONArray()
+    for (e in r.extraContents) {
+        carr.put(JSONObject().put("id", e.contentId).put("label", e.label).put("relation", e.relation))
+    }
+    o.put("extraContents", carr)
     context.getSharedPreferences(BATCH_PREFS_NAME, Context.MODE_PRIVATE)
         .edit().putString(KEY_RULES, o.toString()).apply()
 }
@@ -280,6 +302,19 @@ suspend fun planBatchSong(db: AppDatabase, file: File, rules: BatchRules): Batch
             ?: return BatchPlan.Skip(BatchSkipReason.Ambiguous, "コンテンツ「$c」と同じ名前のコンテンツが2つ以上あります")
         contentRows += row
     }
+    // 追加のコンテンツ(消えていたら止める。作者と同じ考え方)。
+    // ファイル名にも同じコンテンツがあれば、ファイル名の側の行を外して、追加のコンテンツの関係性だけにする
+    val cdao = db.contentDao()
+    for ((i, e) in rules.extraContents.withIndex()) {
+        if (!cdao.contentExists(e.contentId)) {
+            throw BatchRuleException("追加のコンテンツ「${e.label}」(ID ${e.contentId})が見つかりません。ルールから外してください")
+        }
+        contentRows.removeAll { !it.createNew && it.artistId == e.contentId && it.name.isNotEmpty() }
+        // key は画面用の番号。ファイル名の行と重ならないように 1000 から
+        contentRows += emptyAuthorRow(1000L + i).copy(
+            roles = listOf(e.relation), name = "", aliases = emptyList(), artistId = e.contentId
+        )
+    }
 
     // ---------- 重複の疑い(単曲取り込みの「重複の注意」と同じ判定) ----------
     // 新しく作る作者がいるときは、作者の組み合わせが既存の曲と一致することは無いので調べない
@@ -322,7 +357,12 @@ suspend fun planBatchSong(db: AppDatabase, file: File, rules: BatchRules): Batch
         "$who(${r.roles.filterNotNull().joinToString("・")})"
     }
     val contentText = contentRows.joinToString(" / ") { r ->
-        (if (r.createNew) "${r.name}(新規)" else r.name) + "[${relation ?: ""}]"
+        val name = when {
+            r.createNew -> "${r.name}(新規)"
+            r.name.isNotEmpty() -> r.name
+            else -> rules.extraContents.firstOrNull { it.contentId == r.artistId }?.label ?: "ID ${r.artistId}"
+        }
+        name + "[${r.roles.filterNotNull().joinToString("・")}]"
     }
     val summary = buildString {
         append(title.ifEmpty { "(無題)" })

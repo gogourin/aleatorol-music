@@ -85,7 +85,10 @@ private suspend fun resolveContentId(dao: ContentDao, row: AuthorRow): Long {
 
     if (row.createNew) {
         if (names.isEmpty()) throw IllegalStateException("コンテンツ名がありません")
-        val id = dao.insertContent(Content())
+        // 画面で親を選んでいたら、新しいコンテンツと一緒に設定する。
+        // 選んだあとに、その親が(別の画面での統合などで)消えていたら、親なしで作る
+        val parentId = row.newParentId?.takeIf { dao.contentExists(it) }
+        val id = dao.insertContent(Content(parentId = parentId))
         val seen = HashSet<String>()
         var first = true
         for (n in names) {

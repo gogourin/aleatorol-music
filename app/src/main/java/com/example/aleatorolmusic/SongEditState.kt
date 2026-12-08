@@ -28,7 +28,11 @@ data class AuthorRow(
     val registeredNorms: Set<String>,
     // 🔍で複数の作者を選んだとき、artistId 以外に選んだ作者のID。
     // 「同じ人」とみなして統合するまで保存できない(警告)。統合が終わると空になる
-    val mergeIds: List<Long> = emptyList()
+    val mergeIds: List<Long> = emptyList(),
+    // コンテンツ行だけで使う: 新規作成さん(createNew)の行で選んだ「親コンテンツ」のID。
+    // 画面の中だけで覚えておき、保存のときに、新しいコンテンツと一緒にDBに書く(保存するまでDBは変えない)。
+    // 親にできるのは既存のコンテンツだけ。既存のコンテンツに紐づけ直したら null に戻す。作者行では常に null
+    val newParentId: Long? = null
 )
 
 fun emptyAuthorRow(key: Long): AuthorRow = AuthorRow(
@@ -89,7 +93,8 @@ fun AuthorRow.linkedTo(c: ArtistCandidate): AuthorRow {
             name = UNKNOWN_ARTIST_NAME,
             aliases = emptyList(),
             registeredNorms = c.norms,
-            mergeIds = emptyList()
+            mergeIds = emptyList(),
+            newParentId = null
         )
     }
     val typedNorm = normalizeName(name)
@@ -111,7 +116,8 @@ fun AuthorRow.linkedTo(c: ArtistCandidate): AuthorRow {
         name = newName,
         aliases = keptAliases + added + "",
         registeredNorms = c.norms,
-        mergeIds = emptyList()
+        mergeIds = emptyList(),
+        newParentId = null   // 既存のコンテンツの親は、そのコンテンツ自体の設定(すぐ反映する方)で変える
     )
 }
 

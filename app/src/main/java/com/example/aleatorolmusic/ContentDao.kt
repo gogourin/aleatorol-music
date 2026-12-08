@@ -43,6 +43,10 @@ interface ContentDao {
     )
     suspend fun displayName(contentId: Long): String?
 
+    // そのIDのコンテンツがあるか(新規作成さんの親を、保存のときに確かめる)
+    @Query("SELECT EXISTS(SELECT 1 FROM content WHERE id = :id)")
+    suspend fun contentExists(id: Long): Boolean
+
     // 親コンテンツを設定する(null で親なしに戻す)。循環の防止は呼び出し側(画面)でやる
     @Query("UPDATE content SET parentId = :parentId WHERE id = :contentId")
     suspend fun setParent(contentId: Long, parentId: Long?)

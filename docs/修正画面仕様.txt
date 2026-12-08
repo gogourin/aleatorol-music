@@ -4,7 +4,7 @@
 (修正画面を作った会話の引き継ぎメモを、次の工程用に整理したもの。コードと食い違う場合はコードが正)
 
 ## 0. 前提・状況
-- **DB の版は 14 のまま**です。スキーマ変更はありません。版を上げる場合は `DB_VERSION+1` → `Migrations.kt` に Migration → `ALL_MIGRATIONS` に登録 → 先にバックアップ、の手順です。
+- この画面の機能では、DB の表の形は変えていません(DB は L1 で version 15 になったが、この画面とは関係ない)。版を上げる場合は `DB_VERSION+1` → `Migrations.kt` に Migration → `ALL_MIGRATIONS` に登録 → 先にバックアップ、の手順です。
 - **マイグレーションは確認済み**です(開発者の報告)。12→13 は 0 曲のデータで確認しました。12 で 0 曲でないデータは存在しないので、実質問題ありません。13→14 はデータありで確認しました。
 - 私(Claude)はサンドボックスでコンパイルできません。コードは開発者が貼って、ビルドエラーを貼り戻す方式です。
 - 色は黒・白・赤・青系だけです(`AppColors` は `MusicPlayerScreen.kt`: White, Black, Red, Blue, LightBlue, DarkBlue, PureBlack, DarkWhite, DarkRed)。

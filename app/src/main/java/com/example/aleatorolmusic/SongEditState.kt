@@ -60,6 +60,21 @@ fun AuthorRow.resolvesToUnknown(): Boolean =
         (createNew && !isBlankName(name) &&
             normalizeName(name) == normalizeName(UNKNOWN_ARTIST_NAME))
 
+// 作者欄に「不明」と書いてあるか(正規化して比べる。全角・半角などの違いは同じとみなす)
+fun AuthorRow.namedUnknown(): Boolean =
+    !isBlankName(name) && normalizeName(name) == normalizeName(UNKNOWN_ARTIST_NAME)
+
+// 「不明」(ID 0)に紐づけた行にする(🔍の候補で「不明」を選んだときと同じ結果)。
+// 「不明」は ID 0 にしか付かないので、作者欄が「不明」なら🔍で候補を出さずに、これで紐づける
+fun AuthorRow.asUnknownArtist(): AuthorRow = linkedTo(
+    ArtistCandidate(
+        artistId = UNKNOWN_ARTIST_ID,
+        names = listOf(UNKNOWN_ARTIST_NAME),
+        norms = setOf(normalizeName(UNKNOWN_ARTIST_NAME)),
+        songCount = 0   // 紐づけには使わない
+    )
+)
+
 // 作者欄の文字を書き換えたとき: 紐づけが外れるだけ(検索は🔍を押してから)
 fun AuthorRow.withTypedName(text: String): AuthorRow = copy(
     name = text,

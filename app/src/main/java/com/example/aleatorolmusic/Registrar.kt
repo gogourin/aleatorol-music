@@ -81,7 +81,7 @@ fun buildRegisterRequest(context: Context, dirs: StorageDirs, file: File): Regis
         displayAuthor = tags.artist ?: ""
         isCover = false
         if (tags.artist != null) {
-            authors += emptyAuthorRow(1L).copy(roles = listOf("作者"), name = tags.artist)
+            authors += emptyAuthorRow(1L).copy(roles = listOf(ROLE_COMPOSE), name = tags.artist)
         }
     }
     if (authors.isEmpty()) authors += emptyAuthorRow(1L)

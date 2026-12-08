@@ -298,8 +298,13 @@ private fun SongEditBody(
         removedRow = null
     }
 
-    // 🔍: 候補を探す。0人なら、新規作成さんを選んだ状態にして、ダイアログは出さない
+    // 🔍: 候補を探す。0人なら、新規作成さんを選んだ状態にして、ダイアログは出さない。
+    // 作者欄が「不明」なら、候補を出さずに「不明」(ID 0)に紐づける(「不明」は ID 0 にしか付かないため)
     fun startSearch(row: AuthorRow) {
+        if (row.namedUnknown()) {
+            updateRow(row.asUnknownArtist())
+            return
+        }
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 searchArtistCandidates(db, row.name, row.aliases)
@@ -573,9 +578,14 @@ private fun SongEditBody(
         splitFields = splitFields.map { if (it.key == newRow.key) newRow else it }
     }
 
-    // 分割先の🔍: 分割元自身は候補に出さない。0件なら、新規作成さんを選んだ状態にする
+    // 分割先の🔍: 分割元自身は候補に出さない。0件なら、新規作成さんを選んだ状態にする。
+    // 作者欄が「不明」なら、候補を出さずに「不明」(ID 0)に紐づける(作者の行の🔍と同じ)
     fun startSplitSearch(row: AuthorRow) {
         val source = splitSourceId ?: return
+        if (row.namedUnknown()) {
+            updateSplitField(row.asUnknownArtist())
+            return
+        }
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 searchArtistCandidates(db, row.name, row.aliases)

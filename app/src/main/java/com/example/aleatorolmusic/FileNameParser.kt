@@ -69,10 +69,11 @@ fun parseFileName(raw: String): ParsedSong {
 
     val authors = mutableListOf<ParsedAuthor>()
     if (authorMatch != null) {
-        authors += ParsedAuthor(authorMatch.groupValues[1].trim(), "原曲作者")
-        authors += ParsedAuthor(authorMatch.groupValues[2].trim(), "カバー")
+        // カバー: 原曲の作者は「原作」、カバーした人は「歌唱」(カバーかどうかは isCover で分かる)
+        authors += ParsedAuthor(authorMatch.groupValues[1].trim(), ROLE_ORIGINAL)
+        authors += ParsedAuthor(authorMatch.groupValues[2].trim(), ROLE_VOCAL)
     } else {
-        authors += ParsedAuthor(right, "作者")
+        authors += ParsedAuthor(right, ROLE_COMPOSE)
         if (isCover) needsCheck = true   // カバーなのに作者を分けられなかった
     }
 

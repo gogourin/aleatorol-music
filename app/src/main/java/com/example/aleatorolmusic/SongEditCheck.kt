@@ -40,7 +40,8 @@ const val ISSUE_KEY_NO_ROLE = "author-no-role-"
 const val ISSUE_KEY_NO_RELATION = "content-no-relation-"
 private const val ISSUE_KEY_UNLINKED = "author-unlinked-"
 private const val ISSUE_KEY_BLANK_NEW = "author-blank-new-"
-private const val ISSUE_KEY_UNKNOWN_ALIAS = "author-unknown-alias-"
+// 「不明」と別名義の問題。画面側で、作者欄ではなく別名義欄を目立たせるために共有する
+const val ISSUE_KEY_UNKNOWN_ALIAS = "author-unknown-alias-"
 private const val ISSUE_KEY_MULTI = "author-multi-"
 private const val ISSUE_KEY_MERGE = "author-merge-"
 private const val ISSUE_KEY_DUP = "author-dup-"
@@ -80,10 +81,16 @@ fun checkSong(
     for (row in form.contents) list += contentRowIssues(row, contentIndex)
 
     // ---- カバー ----
-    // 役割側は「"カバー" に完全一致」ではなく「"カバー" を含む」で見る(仕様10章)
+    // 「カバー」の欄と、作者の役割が合わないときの注意(役割名は「含む」で見る)。
+    //  ・カバーがオフなのに、「歌唱」と「原作」の両方を含む役割がある → カバーの形なので注意
+    //  ・カバーがオンなのに、「原作」か「カバー」を含む役割が1つも無い → 原曲の作者がいないので注意
+    //    (「カバー」は、以前の取り込みで入っていた役割名)
+    // 自動で入る役割は、カバーなら「原作」と「歌唱」、それ以外は「作曲」(ChoiceStore.kt)
     val roles = activeRows.flatMap { it.roles.filterNotNull() }
-    val hasCoverRole = roles.any { it.contains("カバー") }
-    if (form.isCover != hasCoverRole) {
+    val coverShaped = roles.any { it.contains(ROLE_VOCAL) } && roles.any { it.contains(ROLE_ORIGINAL) }
+    val hasOriginal = roles.any { it.contains(ROLE_ORIGINAL) || it.contains("カバー") }
+    val coverMismatch = if (form.isCover) !hasOriginal else coverShaped
+    if (coverMismatch) {
         list += Issue("cover-mismatch", IssueField.Cover, Severity.Notice, "作者設定と合いません")
     }
 

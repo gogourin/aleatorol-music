@@ -159,11 +159,24 @@ internal fun LinkRowView(
     extraButtons: @Composable () -> Unit   // 名前の下に出す追加のボタン(作者: 誤った名義を削除 / コンテンツ: 標準表記・親)
 ) {
     val cardShape = RoundedCornerShape(8.dp)
-    // 「役割(関連性)が未選択」の警告は役割欄を、それ以外は名前欄を目立たせる
+    // 目立たせる欄:
+    //  ・「役割(関連性)が未選択」の警告 → 役割欄
+    //  ・「不明」と別名義の警告 → 別名義欄の、問題のある欄だけ(aliasIsBad)
+    //  ・それ以外 → 名前欄
     val noRole = issues.any { it.key.startsWith(noRolePrefix) }
-    val nameSeverity = issues
-        .filter { !it.key.startsWith(noRolePrefix) }
+    val aliasSeverity = issues
+        .filter { it.key.startsWith(ISSUE_KEY_UNKNOWN_ALIAS) }
         .severityOf(field)
+    val nameSeverity = issues
+        .filter { !it.key.startsWith(noRolePrefix) && !it.key.startsWith(ISSUE_KEY_UNKNOWN_ALIAS) }
+        .severityOf(field)
+    val unknownNorm = normalizeName(UNKNOWN_ARTIST_NAME)
+    val rowIsUnknown = row.resolvesToUnknown()
+    // 別名義欄のうち、問題のある欄か(判定は SongEditCheck.kt の「不明」の警告と同じ)
+    //  ・行が「不明」なら: 空欄でない別名義は全部(「不明」には別名義を付けられない)
+    //  ・それ以外なら: 「不明」と書いた別名義(「不明」は別名義に使えない)
+    fun aliasIsBad(alias: String): Boolean =
+        if (rowIsUnknown) !isBlankName(alias) else normalizeName(alias) == unknownNorm
 
     Column(
         Modifier
@@ -244,7 +257,7 @@ internal fun LinkRowView(
                         onValueChange = { v ->
                             onChange(row.copy(aliases = row.aliases.toMutableList().also { it[i] = v }))
                         },
-                        severity = null,
+                        severity = if (aliasSeverity != null && aliasIsBad(alias)) aliasSeverity else null,
                         modifier = Modifier.weight(1f)
                     )
                 }

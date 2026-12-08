@@ -6,6 +6,9 @@ package com.example.aleatorolmusic
   (mergeUsedChoices)
 ・新しい選択肢は「追加専用のボタン」から足す(addChoice)
 関連性(所属の仕方)の選択肢も同じ作り。key だけ変えて使い回している(CHOICE_KEY_RELATION)。
+・アプリが自動で入れる役割(ファイル名・タグからの初期値)は、最初から選択肢に入れておく
+  (DEFAULT_ROLE_CHOICES。mergeUsedChoices のときに、リストに無ければ足す)。
+  一般的な役割は、今後もここに足していく予定
 */
 import android.content.Context
 import org.json.JSONArray
@@ -17,6 +20,18 @@ const val CHOICE_KEY_ROLE = "role_choices"
 
 // 保存場所の中の「関連性(所属の仕方)リスト」の名前
 const val CHOICE_KEY_RELATION = "relation_choices"
+
+// アプリが自動で入れる役割の名前(FileNameParser.kt・Registrar.kt が使う)
+const val ROLE_COMPOSE = "作曲"    // ふつうの曲の作者(ファイル名の■の右、またはタグのアーティスト)
+const val ROLE_VOCAL = "歌唱"      // カバーした人
+const val ROLE_ORIGINAL = "原作"   // カバーの原曲の作者
+
+// 役割の選択肢に、最初から入れておくもの(この順で、リストの先頭側に入る)
+val DEFAULT_ROLE_CHOICES = listOf(ROLE_COMPOSE, ROLE_VOCAL, ROLE_ORIGINAL)
+
+// key ごとの、最初から入れておく選択肢(関連性は、今は無し)
+private fun defaultChoicesOf(key: String): List<String> =
+    if (key == CHOICE_KEY_ROLE) DEFAULT_ROLE_CHOICES else emptyList()
 
 enum class AddChoiceResult { Added, Duplicate, Empty }
 
@@ -39,12 +54,13 @@ private fun saveChoices(context: Context, key: String, list: List<String>) {
         .apply()
 }
 
-// DBで使われている値(used)のうち、リストに無いものを足して、最新のリストを返す
+// 最初から入れておく選択肢と、DBで使われている値(used)のうち、リストに無いものを足して、最新のリストを返す。
+// 最初から入れておく選択肢は、ユーザーのリストに無ければ足す(既存のリストの並びは変えない)
 fun mergeUsedChoices(context: Context, key: String, used: List<String>): List<String> {
     val current = loadChoices(context, key).toMutableList()
     val norms = current.map { normalizeName(it) }.toMutableSet()
     var changed = false
-    for (u in used.sorted()) {
+    for (u in defaultChoicesOf(key) + used.sorted()) {
         if (isBlankName(u)) continue
         if (norms.add(normalizeName(u))) {
             current += u.trim()

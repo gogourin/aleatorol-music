@@ -42,6 +42,13 @@
   - ビットレートは設定値(初期128kbps)
   - 非対応は理由つきエラー: 48kHz超、モノラル/ステレオ以外、16bit以外のwav
   - Android標準APIのみ。外部ライブラリなし
+- 処理の仕方は、拡張子ではなく中身で決める(AudioKind.kt の detectAudioKind。2026-12-08)。
+  拡張子が中身と違うファイル(例: 「〜.wav.m4a」で中身は mp3)があるため。
+  - 先頭のバイト(ID3・MPEG のフレームの印 / "ftyp")と、MediaExtractor が読んだ音声の形式の両方で判定する
+  - 中身が mp3 → mp3 として保存(置き場の拡張子も .mp3)。中身が mp4 の AAC → m4a として保存
+  - それ以外で音声として読めるもの(wav・flac・mp4 に mp3 が入ったもの・中身と入れ物が合わないもの)→ m4a(AAC)に変換
+  - 入力フォルダの一覧(拡張子だけ見る)には、それらのファイルも出る。「(登録するとm4aに変換)」の表示は拡張子で判定しているので、
+    中身が違うファイルでは表示と実際が食い違うことがある
 - タグ除去は設定で切替(初期値は除去)。
   - 除去する場合は全タグを消す(mp3はID3v2とID3v1/APEv2、m4aはMediaMuxerで音声だけ詰め直し)
   - 除去しない場合はファイルを加工しない
@@ -84,7 +91,7 @@
 新規: StorageConfig(フォルダ名定数・ルートの保存・ボリューム一覧)、StoragePermission(全ファイルアクセス)、
 FileMover(ファイル名の組み立てと移動)、FolderBrowser(自前のファイル選択画面)、
 AppSettings(設定値の保存のみ。画面は未作成)、AudioTags(タグの読み・除去・再生時間)、
-AudioConvert(wav/flacからm4aへ)、Registrar(登録・孤児回収・初期値)、RegisterScreen(登録モードの画面)、DuplicateCheck
+AudioKind(中身の形式の判定)、AudioConvert(wav/flacからm4aへ)、Registrar(登録・孤児回収・初期値)、RegisterScreen(登録モードの画面)、DuplicateCheck
 変更: AndroidManifest.xml(権限追加)、SongDao(allFilePaths, idsWithTitleIn, idsWithAliasIn)、
 SongEditSave(saveSongDetails を切り出し)、SongEditCheck(重複の注意 same-song)、
 SongEditScreen(register 引数で登録モードに対応)、MusicPlayerScreen(登録モードの画面)、MainActivity(元の3タブ)

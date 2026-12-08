@@ -101,6 +101,27 @@ fun buildLibraryStem(
     return replaceTrailingDotsAndSpaces(truncateUtf8(joined, MAX_FILE_NAME_BYTES - utf8Size(extWithDot)))
 }
 
+// ファイル名に書くコンテンツの並び(buildLibraryStem の contentNames の順番を決める)。
+// directIds: 曲に直接紐づけたコンテンツのID / parents: コンテンツID → 親のID(親なしは null)。
+// 戻り値の並び:
+//   1. 直接紐づけたコンテンツ(ID の小さい順。重複は1回だけ)
+//   2. その祖先(親、祖父母、…)で、1に入っていないもの。
+//      直接のものに近い順(親 → 祖父母 → …)。同じ近さどうしは ID の小さい順
+// 親子が循環していても止まる(一度見たIDは、もう見ない)
+fun fileNameContentIds(directIds: List<Long>, parents: Map<Long, Long?>): List<Long> {
+    val direct = directIds.distinct().sorted()
+    val seen = LinkedHashSet<Long>(direct)
+    val result = direct.toMutableList()
+    var level = direct
+    while (level.isNotEmpty()) {
+        // 1つ上の世代(まだ見ていないものだけ)
+        val next = level.mapNotNull { parents[it] }.distinct().sorted().filter { seen.add(it) }
+        result += next
+        level = next
+    }
+    return result
+}
+
 // src を dest へ移す(dest は、まだ無いファイルの場所)。失敗したら例外。失敗時は src が残る
 fun moveFileTo(src: File, dest: File) {
     if (dest.exists()) throw IOException("移し先にすでに同じ名前のファイルがあります")

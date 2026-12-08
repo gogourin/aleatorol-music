@@ -304,12 +304,11 @@ fun BatchImportScreen(
         // ---------- ② ルール ----------
         item {
             Column {
+                // 曲度: ほかのルールと同じ縦並びの丸ボタン。並びは修正画面と同じ 3→0、最後に NULL(例4: NULL も見えるように)
                 FieldLabel("曲度")
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (v in listOf<Int?>(null, 0, 1, 2, 3)) {
-                        ChoiceChip(v?.toString() ?: "NULL", rules.songness == v, !locked) {
-                            changeRules(rules.copy(songness = v))
-                        }
+                for (v in listOf<Int?>(3, 2, 1, 0, null)) {
+                    RadioRow(v?.toString() ?: "NULL(未評価)", rules.songness == v) {
+                        if (!locked) changeRules(rules.copy(songness = v))
                     }
                 }
             }
@@ -577,23 +576,6 @@ fun BatchImportScreen(
                 })
             },
             dismissButton = { AppButton("そのまま", { orphans = null }) }
-        )
-    }
-}
-
-/** 小さな選択ボタン(曲度の NULL / 0〜3)。選んでいるものは塗りつぶす */
-@Composable
-private fun ChoiceChip(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
-    AppButtonFrame(
-        onClick = onClick,
-        modifier = Modifier,
-        enabled = enabled,
-        red = false,
-        compact = true
-    ) {
-        Text(
-            (if (selected) "● " else "○ ") + label,
-            color = if (enabled) AppColors.White else AppColors.DarkWhite
         )
     }
 }

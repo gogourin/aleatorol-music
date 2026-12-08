@@ -12,10 +12,13 @@ package com.example.aleatorolmusic
      途中で失敗したらDBは巻き戻る。ファイルも、できるだけ入力フォルダに戻す
   3. 保存の前に落ちたら、DBにも置き場にも何も残らない(入力フォルダのファイルはそのまま)
 
-【置き場の後始末】(recoverOrphans)
-  保存の瞬間に落ちると、ファイルは置き場にあるのに、DBに曲の行が無いことがある。
+【DBにない曲の吐き出し】(scanOrphans / releaseOrphans)
+  保存の瞬間に落ちたときや、DBをバックアップから戻した・消したときは、
+  ファイルは置き場にあるのに、DBに曲の行が無いことがある(孤児)。
   置き場の全ファイルと song.filePath を突き合わせて、DBに無いものを入力フォルダへ戻す。
-  「.tmp-」で始まる中途半端なファイルは消す。登録モードを開いたときに実行する。
+  「.tmp-」で始まる中途半端なファイルは消す。
+  自動ではやらない。尋常ならざるモードのボタン(BackupScreen.kt)から、手動で実行する
+  (例: 曲をダウンロードし直してから、バックアップを戻す予定のときに、勝手に入力へ戻されると困るため)。
 
 置き場のファイル名: 楽曲ID.曲名.表示作者.コンテンツ代表名.…(作り方は FileMover.kt の buildLibraryStem)
 */
@@ -175,10 +178,13 @@ suspend fun registerSong(
                 if (id <= 0L) throw IllegalStateException("曲を追加できませんでした")
                 saveSongDetails(db, id, form, lyrics.body)
 
-                // ファイル名: 保存した内容から作る。同じコンテンツが複数の関わり方をしていても1回だけ
+                // ファイル名: 保存した内容から作る。同じコンテンツが複数の関わり方をしていても1回だけ。
+                // 並びは「直接紐づけたコンテンツ(ID順)」→「親子の登録でつながる祖先」の順(fileNameContentIds)。
+                // 長すぎて後ろから削られたときに、直接のものが残りやすいように
                 val contentDao = db.contentDao()
-                val contentNames = contentDao.linksOfSong(id)
-                    .map { it.contentId }.distinct().sorted()
+                val directIds = contentDao.linksOfSong(id).map { it.contentId }
+                val parents = contentDao.allParents().associate { it.id to it.parentId }
+                val contentNames = fileNameContentIds(directIds, parents)
                     .mapNotNull { contentDao.displayName(it) }
                 val dotExt = ".$finalExt"
                 val stem = buildLibraryStem(id, base.title, base.displayAuthor, contentNames, dotExt)
@@ -208,7 +214,7 @@ suspend fun registerSong(
                     try {
                         moveFileTo(d, src)
                     } catch (e2: Exception) {
-                        // 置き場に残る → recoverOrphans が入力フォルダへ戻す
+                        // 置き場に残る → 尋常ならざるモードの「DBにない曲を入力へ吐き出す」で戻せる
                     }
                 } else {
                     d.delete()
@@ -219,27 +225,51 @@ suspend fun registerSong(
     }
 }
 
-// ---------- 置き場の後始末 ----------
-// DBに曲の行が無いのに置き場にあるファイル(保存の瞬間に落ちたときなど)を入力フォルダへ戻す。
-// 「.tmp-」で始まる中途半端なファイルは消す。戻した数を返す。IOスレッドで呼ぶこと
-suspend fun recoverOrphans(db: AppDatabase, dirs: StorageDirs): Int = libraryLock.withLock {
+// ---------- DBにない曲の吐き出し(手動) ----------
+// 置き場の中の、DBにない曲(孤児)と、中途半端なファイル(.tmp-)
+class OrphanScan(val orphans: List<File>, val temps: List<File>)
+
+// 数えるだけ(何も動かさない)。確認ダイアログに数を出すのに使う。IOスレッドで呼ぶこと
+suspend fun scanOrphans(db: AppDatabase, dirs: StorageDirs): OrphanScan = libraryLock.withLock {
+    scanOrphansUnlocked(db, dirs)
+}
+
+private suspend fun scanOrphansUnlocked(db: AppDatabase, dirs: StorageDirs): OrphanScan {
     val known = db.songDao().allFilePaths().toHashSet()
-    var recovered = 0
-    val files = dirs.librarySongs.walkTopDown().filter { it.isFile }.toList()
-    for (f in files) {
+    val orphans = mutableListOf<File>()
+    val temps = mutableListOf<File>()
+    for (f in dirs.librarySongs.walkTopDown().filter { it.isFile }) {
         if (f.name.startsWith(".tmp-")) {
-            f.delete()
+            temps += f
             continue
         }
         val relative = dirs.toRelativePath(f) ?: continue
-        if (relative in known) continue
+        if (relative !in known) orphans += f
+    }
+    return OrphanScan(orphans, temps)
+}
+
+// 吐き出しの結果: 入力へ戻した数・戻せなかった数・消した .tmp- の数
+class OrphanReleaseResult(val released: Int, val failed: Int, val tempsDeleted: Int)
+
+// DBにない曲を入力フォルダへ戻し、.tmp- を消す。名前は置き場の形のまま(重なれば「 (2)」など)。
+// 実行の直前にもう一度調べ直す(確認ダイアログを出している間に変わっていてもよいように)。
+// 登録と同時に動かないよう、libraryLock を持って動く。IOスレッドで呼ぶこと
+suspend fun releaseOrphans(db: AppDatabase, dirs: StorageDirs): OrphanReleaseResult = libraryLock.withLock {
+    dirs.ensureFolders()?.let { throw IOException(it) }
+    val scan = scanOrphansUnlocked(db, dirs)
+    var tempsDeleted = 0
+    for (t in scan.temps) if (t.delete()) tempsDeleted++
+    var released = 0
+    var failed = 0
+    for (f in scan.orphans) {
         try {
             val (stem, ext) = splitExtension(f.name)
             moveFileTo(f, File(dirs.input, availableName(dirs.input, stem, ext)))
-            recovered++
+            released++
         } catch (e: Exception) {
-            // 今回は戻せなかった。次の機会にまた試す
+            failed++   // 置き場に残る。もう一度押せば、また試す
         }
     }
-    recovered
+    OrphanReleaseResult(released, failed, tempsDeleted)
 }

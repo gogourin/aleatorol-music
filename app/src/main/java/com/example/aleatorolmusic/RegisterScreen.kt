@@ -47,7 +47,6 @@ private enum class BrowserKind { Root, Files }
 // 入力・置き場の読み込み結果
 private class ScanResult(
     val error: String?,
-    val recovered: Int,
     val input: List<File>,
     val libraryCount: Int
 )
@@ -62,7 +61,6 @@ fun RegisterScreen(
     active: Boolean = true
 ) {
     val context = LocalContext.current
-    val db = remember { AppDatabase.get(context) }
     val scope = rememberCoroutineScope()
     val roots = remember { storageVolumeRoots(context) }
 
@@ -86,8 +84,11 @@ fun RegisterScreen(
         }
     }
 
-    // 保存場所が決まっていて許可もあるとき: フォルダを(無ければ)作り、前回の登録の後始末をして、一覧と曲数を読む
-    LaunchedEffect(dirs, allFiles, refreshTick) {
+    // 保存場所が決まっていて許可もあるとき: フォルダを(無ければ)作り、一覧と曲数を読む。
+    // 登録モードに切り替えたとき(active)にも読み直す(尋常ならざるモードで、DBにない曲を入力へ戻したあとなど)。
+    // DBにない曲(孤児)を入力へ戻すのは、ここでは自動でやらない(尋常ならざるモードのボタンで手動。Registrar.kt)
+    LaunchedEffect(dirs, allFiles, refreshTick, active) {
+        if (!active) return@LaunchedEffect   // 他のモードにいる間は読まない
         val d = dirs
         if (d == null || !allFiles) {
             inputFiles = emptyList()
@@ -97,19 +98,13 @@ fun RegisterScreen(
         try {
             val r = withContext(Dispatchers.IO) {
                 val err = d.ensureFolders()
-                val recovered = if (err == null) recoverOrphans(db, d) else 0
                 ScanResult(
                     err,
-                    recovered,
                     listAudioFilesRecursive(d.input),
                     listAudioFilesRecursive(d.librarySongs).size
                 )
             }
-            if (r.error != null) {
-                message = r.error
-            } else if (r.recovered > 0) {
-                message = "前回の登録が途中で止まっていたため、${r.recovered}曲を入力フォルダへ戻しました"
-            }
+            if (r.error != null) message = r.error
             inputFiles = r.input
             libraryCount = r.libraryCount
         } catch (e: CancellationException) {

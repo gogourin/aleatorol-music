@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -151,9 +152,10 @@ internal fun AppButton(
     }
 }
 
-// ラジオボタン1行(行のどこを押しても選べる)
+// ラジオボタン1行(行のどこを押しても選べる)。
+// detail を渡すと、label の下に少し暗い色(DarkWhite)の小さめの字で説明を出す(曲度の説明など)
 @Composable
-internal fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
+internal fun RadioRow(label: String, selected: Boolean, detail: String? = null, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -169,6 +171,11 @@ internal fun RadioRow(label: String, selected: Boolean, onClick: () -> Unit) {
                 unselectedColor = AppColors.White
             )
         )
-        Text(label, color = AppColors.White)
+        Column {
+            Text(label, color = AppColors.White)
+            if (!detail.isNullOrEmpty()) {
+                Text(detail, color = AppColors.DarkWhite, fontSize = 13.sp)
+            }
+        }
     }
 }

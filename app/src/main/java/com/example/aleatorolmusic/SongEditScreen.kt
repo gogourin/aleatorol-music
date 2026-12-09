@@ -68,13 +68,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-// 曲度ごとの例の文章(仕様の「曲度3の例」など)。ここに書けば画面に出る。今は空
-private val songnessExamples: Map<Int, String> = mapOf(
-    3 to "",
-    2 to "",
-    1 to "",
-    0 to ""
-)
 
 // 行を削除したあと「元に戻す」を出しておく時間(ミリ秒)
 private const val UNDO_MILLIS = 5000L
@@ -830,7 +823,8 @@ private fun SongEditBody(
                 // 曲度(NULL の選択肢は無い。未選択のまま保存すると、元の値がそのまま残る)
                 FieldLabel("曲度")
                 listOf(3, 2, 1, 0).forEach { v ->
-                    RadioRow("$v ${songnessExamples[v] ?: ""}", form.songness == v) {
+                    // 説明の文章は SongnessText.kt(一括取り込みの画面と共通)
+                    RadioRow(songnessHead(v), form.songness == v, detail = songnessDetail(v)) {
                         form = form.copy(songness = v)
                     }
                 }

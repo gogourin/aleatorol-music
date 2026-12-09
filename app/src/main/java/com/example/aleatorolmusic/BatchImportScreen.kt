@@ -307,7 +307,8 @@ fun BatchImportScreen(
                 // 曲度: ほかのルールと同じ縦並びの丸ボタン。並びは修正画面と同じ 3→0、最後に NULL(例4: NULL も見えるように)
                 FieldLabel("曲度")
                 for (v in listOf<Int?>(3, 2, 1, 0, null)) {
-                    RadioRow(v?.toString() ?: "NULL(未評価)", rules.songness == v) {
+                    // 説明の文章は SongnessText.kt(修正画面と共通)
+                    RadioRow(songnessHead(v), rules.songness == v, detail = songnessDetail(v)) {
                         if (!locked) changeRules(rules.copy(songness = v))
                     }
                 }

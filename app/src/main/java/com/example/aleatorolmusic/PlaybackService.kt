@@ -19,6 +19,9 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
 ・曲を選んだら、すぐにそのファイルをまるごとメモリに読み込む(SongMemoryCache.kt)。
   再生の部品は、メモリにあればメモリから読む(MemoryFirstDataSource)。記憶装置を読むのは曲の切り替わりの1回だけになる。
 ・プレイリストから外れた曲はメモリからも捨てる。停止したら全部捨てる。
+・メモリに載せない大きい曲(50MB 超)は、案B: ExoPlayer の読み込みの設定(LoadControl)で、まとめて読ませる。
+  「先読みが 1分を切ったら、10分先まで(または 16MB まで)一気に読む」。設定はプレイヤー全体で1つなので、
+  メモリに載せた曲にもかかる(メモリから読む回数も減るので、害は無い)。
 
 決めごと(docs/再生仕様.txt 第6節):
 ・電話などで止まったら、終わったあと自動で再開(オーディオフォーカスを Media3 に任せる)
@@ -31,6 +34,7 @@ import android.content.Intent
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
@@ -61,6 +65,15 @@ const val PLAYBACK_CMD_START = "com.example.aleatorolmusic.START_NEW"
 // 上の命令の結果に入れる値の名前。true = 始められた / false = 流せる曲が無かった
 const val PLAYBACK_RESULT_STARTED = "started"
 
+// 読み込みの設定(案B。docs/再生仕様.txt 第8節)。
+// 先読みが LOAD_MIN_BUFFER_MS を切ったら読み始め、LOAD_MAX_BUFFER_MS 先まで(または LOAD_TARGET_BYTES まで)読んだら止める。
+// 読み始めと読み終わりの差を大きくして、「たまに一気に読む」形にする(標準は 50秒/50秒 で、少しずつ何度も読む)
+private const val LOAD_MIN_BUFFER_MS = 60_000              // 1分
+private const val LOAD_MAX_BUFFER_MS = 600_000             // 10分
+private const val LOAD_TARGET_BYTES = 16 * 1024 * 1024     // 16MB(圧縮したままの音声。192kbps なら約11分)
+private const val LOAD_FOR_PLAYBACK_MS = 2_500             // 再生を始めるのに要る量(標準のまま)
+private const val LOAD_FOR_REBUFFER_MS = 5_000             // 途切れたあと、再開するのに要る量(標準のまま)
+
 // 再生できない曲が続いたとき、次を試すまでに少し待つ(全部の曲が再生できない場合に、休みなく回り続けないように)
 private const val ERROR_RETRY_DELAY_MS = 300L
 
@@ -79,8 +92,14 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         // ファイルを開くとき、メモリに読み込んであればメモリから読む(SongMemoryCache.kt)
         val mediaSourceFactory = DefaultMediaSourceFactory(MemoryFirstDataSource.Factory(DefaultDataSource.Factory(this)))
+        // 大きい曲(メモリに載せない曲)を、まとめて読ませる設定(案B)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(LOAD_MIN_BUFFER_MS, LOAD_MAX_BUFFER_MS, LOAD_FOR_PLAYBACK_MS, LOAD_FOR_REBUFFER_MS)
+            .setTargetBufferBytes(LOAD_TARGET_BYTES)
+            .build()
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
             // 音楽として鳴らす。true = オーディオフォーカスを Media3 に任せる
             // (電話などで一時停止し、終わったら再開する)
             .setAudioAttributes(

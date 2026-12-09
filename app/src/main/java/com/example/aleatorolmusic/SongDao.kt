@@ -34,6 +34,10 @@ interface SongDao {
     @Query("SELECT id, title, filePath FROM song WHERE filePath IS NOT NULL ORDER BY RANDOM() LIMIT 1")
     suspend fun pickRandomPlayable(): PlayPick?
 
+    // ファイルのある曲の全部(ID順)。音量の下調べ(LoudnessSurvey.kt)で、全曲を測るときに使う
+    @Query("SELECT id, title, filePath FROM song WHERE filePath IS NOT NULL ORDER BY id")
+    suspend fun allPlayable(): List<PlayPick>
+
     // 再生中の曲の、曲名と好感度だけ(画面の一番上に出す)。無ければ null
     @Query("SELECT title, affinity FROM song WHERE id = :id")
     suspend fun nowPlayingInfo(id: Long): NowPlayingInfo?

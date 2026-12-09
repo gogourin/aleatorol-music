@@ -22,7 +22,7 @@ package com.example.aleatorolmusic
   ChoiceStore.kt     … 役割の選択肢のリスト(設定の保存場所)
   このファイル       … 画面全体の組み立てと、状態の持ち主
 
-編集できるのは 曲名 / 別名 / 表示作者 / 作者(行) / コンテンツ(行) / カバー / 曲度 / BPM / メモ / 歌詞。
+編集できるのは 曲名 / 別名 / 表示作者 / 作者(行) / コンテンツ(行) / カバー / 曲度 / 音量の好み / BPM / メモ / 歌詞。
 好感度はユーザーに触らせない。
 */
 import androidx.activity.compose.BackHandler
@@ -829,6 +829,16 @@ private fun SongEditBody(
                     }
                 }
 
+                // 音量の好み(VolumeLevel.kt)。-16 LUFS に揃えたうえで、さらに足す量を選ぶ。
+                // 上げる側は「ピークの余裕」の分までしか上がらない(音割れを防ぐため)
+                FieldLabel("音量")
+                VolumeChoice.entries.forEach { c ->
+                    RadioRow(c.label, form.volumeChoice == c.value) {
+                        form = form.copy(volumeChoice = c.value)
+                    }
+                }
+                Text(loudnessInfoText(song), color = AppColors.White)
+
                 // BPM・メモ・歌詞
                 BpmSection(
                     bpm = form.bpm,
@@ -1234,4 +1244,14 @@ private fun LeaveDialog(onSaveAndClose: () -> Unit, onDiscard: () -> Unit, onCan
         },
         confirmButton = {}
     )
+}
+
+// 修正画面の「音量」欄の下に出す、測った値の説明。
+// trackPeak が null なら未測定([バックアップ]画面の[音量を測る]で測れる)
+private fun loudnessInfoText(song: Song): String {
+    val peak = song.trackPeak ?: return "まだ音量を測っていません(バックアップ画面の[音量を測る]で測れます)"
+    val lufs = song.loudnessLufs?.let { "%.1f LUFS".format(it) } ?: "ほぼ無音"
+    val peakDb = if (peak > 0.0) "%.1f dBFS".format(20 * kotlin.math.log10(peak)) else "-∞ dBFS"
+    val gain = playbackGainDb(song.loudnessLufs, song.trackPeak, song.volumeChoice)
+    return "測った大きさ: $lufs / ピーク: $peakDb\n(保存済みの好みで再生すると %+.1f dB)".format(gain)
 }

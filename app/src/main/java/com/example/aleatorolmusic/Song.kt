@@ -34,8 +34,16 @@ data class Song(
     val bpm: Double? = null,          // 代表のBPM。null=不明
     val minBpm: Double? = null,       // 変速曲の最小BPM
     val maxBpm: Double? = null,       // 変速曲の最大BPM
-    val trackGainDb: Double? = null,  // 音量補正(dB)。ReplayGain の track gain
-    val trackPeak: Double? = null,    // 最大振幅。1.0 が最大。ReplayGain の track peak
+    val trackGainDb: Double? = null,  // 音量補正(dB)。ReplayGain の track gain。今は使っていない(P3 は loudnessLufs と volumeChoice で行う)
+    val trackPeak: Double? = null,    // 最大振幅(サンプルピーク)。1.0 が最大。音量の測定(LoudnessSurvey.kt)が入れる。null = まだ測っていない
     // 好感度 -2.0〜2.0。DBの初期値0は、マイグレーションのSQLと必ず一致させる
-    @ColumnInfo(defaultValue = "0") val affinity: Double = 0.0
+    @ColumnInfo(defaultValue = "0") val affinity: Double = 0.0,
+
+    // ---- version 16 で追加(音量を揃える。docs/音量仕様.txt) ----
+    // 測った音の大きさ(積分ラウドネス。LUFS)。null = まだ測っていない、またはほぼ無音で測れなかった
+    // (測ったかどうかは trackPeak が null かどうかで見る)
+    val loudnessLufs: Double? = null,
+    // 曲ごとの音量の好み。1 = 大きめ / 0 = 標準 / -1 = 小さめ(VolumeLevel.kt の VolumeChoice)。
+    // 選んだ項目を入れる(dB の値は入れない。値はあとで変えられるように)。DBの初期値0は、マイグレーションのSQLと一致させる
+    @ColumnInfo(defaultValue = "0") val volumeChoice: Int = 0
 )

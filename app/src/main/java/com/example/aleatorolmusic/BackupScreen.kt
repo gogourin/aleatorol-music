@@ -5,9 +5,9 @@ package com.example.aleatorolmusic
 ・DBにない曲を入力へ吐き出す(置き場にあるのに、DBの曲から指されていないファイルを、入力フォルダへ戻す)
   中身は Registrar.kt の scanOrphans / releaseOrphans。
   押す → 数えて確認ダイアログ → [実行]で戻す、の2段階。自動ではやらない
-・音量を測る(仮。音量を揃える機能の下調べ)。置き場の全曲の LUFS を測り、出力フォルダに CSV で書き出す。
-  中身は LoudnessSurvey.kt。測っている間は画面を消さない。[中断]で止められる(そこまでの分は CSV に残る)。
-  前回の CSV があれば、その続きから測る(測り済みの曲は飛ばす)
+・音量を測る。まだ測っていない曲の LUFS とピークを測って、DB に入れる(再生のときに音量を揃えるのに使う)。
+  中身は LoudnessSurvey.kt の runLoudnessMeasure。下調べのときの CSV(出力/音量測定_*.csv)があれば、先にそこから取り込む。
+  測っている間は画面を消さない。[中断]で止められる(測り終えた曲は DB に入っている。もう一度押すと残りを測る)
 */
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -69,12 +69,11 @@ fun BackupScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
         loudCancel = false
         scope.launch {
             try {
-                // 何曲かを同時に測る。前回の CSV があれば続きから(LoudnessSurvey.kt の runLoudnessSurvey)
+                // まだ測っていない曲を、何曲かずつ同時に測る(LoudnessSurvey.kt の runLoudnessMeasure)
                 fun text(p: LoudnessProgress, head: String) =
                     "$head: ${p.done}/${p.total}曲(失敗 ${p.failed})" +
-                        (if (p.skipped > 0) "\n前回までに測った ${p.skipped}曲は飛ばしました" else "") +
-                        "\n書き出し先: ${p.path}"
-                val last = runLoudnessSurvey(
+                        (if (p.imported > 0) "\n下調べの CSV から ${p.imported}曲を取り込みました" else "")
+                val last = runLoudnessMeasure(
                     AppDatabase.get(context), dirs,
                     isCancelled = { loudCancel },
                     onProgress = { p -> loudMessage = text(p, "測っています") }
@@ -198,7 +197,7 @@ Column(
                 Text(if (loudCancel) "止めています…" else "中断")
             }
         } else {
-            Button(onClick = { startLoudnessSurvey() }) { Text("音量を測る(全曲・時間がかかります)") }
+            Button(onClick = { startLoudnessSurvey() }) { Text("音量を測る(まだ測っていない曲)") }
         }
         Text(loudMessage)
         repeat(30) { Text("テスト行 $it") }

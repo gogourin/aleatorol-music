@@ -176,6 +176,7 @@ suspend fun registerSong(
                     bpm = form.bpm.valueForSave(),
                     minBpm = form.minBpm.valueForSave(),
                     maxBpm = form.maxBpm.valueForSave(),
+                    volumeChoice = form.volumeChoice,   // 音量の好み(VolumeLevel.kt)
                     lastCheckedAt = (nowMillis * c).roundToLong(),
                     durationSec = duration
                 )

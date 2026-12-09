@@ -19,6 +19,12 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
 ・曲を選んだら、すぐにそのファイルをまるごとメモリに読み込む(SongMemoryCache.kt)。
   再生の部品は、メモリにあればメモリから読む(MemoryFirstDataSource)。記憶装置を読むのは曲の切り替わりの1回だけになる。
 ・プレイリストから外れた曲はメモリからも捨てる。停止したら全部捨てる。
+音量(docs/音量仕様.txt):
+・曲ごとに「足す量(dB)」を、曲を選んだときに決めて MediaItem に入れておく(NextSongPicker.kt・VolumeLevel.kt)。
+  曲が変わったら(onMediaItemTransition)それを当てる(applyGain)。
+  下げる → player.volume(0〜1)。上げる → player.volume は 1 にして、LoudnessEnhancer(Android の音の効果)で上げる。
+  上げる量は、その曲の余裕(ピークを上限まで上げられる量)まで。上げない曲では LoudnessEnhancer を外す
+  (音の効果が付いていると、将来オーディオオフロードを使えなくなるため)。
 ・メモリに載せない大きい曲(50MB 超)は、案B: ExoPlayer の読み込みの設定(LoadControl)で、まとめて読ませる。
   「先読みが 1分を切ったら、10分先まで(または 16MB まで)一気に読む」。設定はプレイヤー全体で1つなので、
   メモリに載せた曲にもかかる(メモリから読む回数も減るので、害は無い)。
@@ -31,6 +37,7 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
 ・「前の曲へ」は作らない(通知などからも使えないようにする)
 */
 import android.content.Intent
+import android.media.audiofx.LoudnessEnhancer
 import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -87,6 +94,9 @@ class PlaybackService : MediaSessionService() {
     // 「次の1曲」を選んでいる最中の処理(二重に足さないため)
     private var appendJob: Job? = null
 
+    // 音量を上げるときだけ使う、Android の音の効果。上げない曲では外す(null)
+    private var enhancer: LoudnessEnhancer? = null
+
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
@@ -129,6 +139,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         scope.cancel()
         SongMemoryCache.clear()
+        releaseEnhancer()
         session?.run {
             player.release()
             release()
@@ -151,6 +162,37 @@ class PlaybackService : MediaSessionService() {
         player.prepare()
         player.play()
         return true
+    }
+
+    // ---------- 音量 ----------
+
+    // いまの曲の「足す量(dB)」を当てる。下げるのは player.volume、上げるのは LoudnessEnhancer
+    @OptIn(UnstableApi::class)
+    private fun applyGain(player: Player, item: MediaItem) {
+        val gainDb = item.mediaMetadata.extras?.getDouble(EXTRA_GAIN_DB, 0.0) ?: 0.0
+        if (gainDb <= 0.0) {
+            releaseEnhancer()
+            player.volume = volumeOfGain(gainDb)
+            return
+        }
+        player.volume = 1f
+        val sessionId = (player as? ExoPlayer)?.audioSessionId ?: return
+        try {
+            val e = enhancer ?: LoudnessEnhancer(sessionId).also { enhancer = it }
+            e.setTargetGain((gainDb * 100).toInt())   // 単位は mB(100分の1 dB)
+            e.enabled = true
+        } catch (ex: Exception) {
+            // 端末が音の効果に対応していない → 上げずに流す
+            releaseEnhancer()
+        }
+    }
+
+    private fun releaseEnhancer() {
+        try {
+            enhancer?.release()
+        } catch (e: Exception) {
+        }
+        enhancer = null
     }
 
     // 次の1曲を選ぶ(DBを読むので IO スレッドで)。
@@ -200,8 +242,10 @@ class PlaybackService : MediaSessionService() {
             if (mediaItem == null) {
                 // 曲が空になった(画面の[再生破棄]など)→ メモリに読み込んだ曲も全部捨てる
                 SongMemoryCache.clear()
+                releaseEnhancer()
                 return
             }
+            applyGain(player, mediaItem)   // この曲の音量にする
             dropPlayed(player)
             ensureNextQueued(player)
         }

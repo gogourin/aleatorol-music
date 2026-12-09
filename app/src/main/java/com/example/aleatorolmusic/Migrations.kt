@@ -85,8 +85,17 @@ val MIGRATION_14_15 = object : Migration(14, 15) {
     }
 }
 
+// 15 → 16: 音量を揃えるための列を song に追加(Song.kt。docs/音量仕様.txt)。既存の曲は「未測定・標準」になる
+//   loudnessLufs: 測った音の大きさ(NULL 可)/ volumeChoice: 大きめ 1・標準 0・小さめ -1(NOT NULL DEFAULT 0)
+val MIGRATION_15_16 = object : Migration(15, 16) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE song ADD COLUMN loudnessLufs REAL")
+        db.execSQL("ALTER TABLE song ADD COLUMN volumeChoice INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
 // 登録する Migration の一覧。Migration を新しく作ったら、ここにも足す(足し忘れるとクラッシュする)
-val ALL_MIGRATIONS = arrayOf(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15)
+val ALL_MIGRATIONS = arrayOf(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
 
 // バックアップを戻せる一番古い version。Migration の出発点のうち一番小さいもの
 // (これより古いファイルは、変換手順がないので開けない)

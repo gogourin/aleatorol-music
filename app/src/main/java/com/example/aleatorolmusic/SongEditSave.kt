@@ -42,6 +42,7 @@ suspend fun saveSong(
                 bpm = form.bpm.valueForSave(),
                 minBpm = form.minBpm.valueForSave(),
                 maxBpm = form.maxBpm.valueForSave(),
+                volumeChoice = form.volumeChoice,   // 音量の好み(次に選ばれたときから効く)
                 lastCheckedAt = newChecked
             )
         )

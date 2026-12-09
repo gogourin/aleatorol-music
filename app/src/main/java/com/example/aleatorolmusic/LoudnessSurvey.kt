@@ -1,33 +1,30 @@
 package com.example.aleatorolmusic
 /*
-音の大きさ(LUFS)の下調べ(仮の機能。尋常ならざるモードの[音量を測る]から)。
-音量を揃える機能の「基準の音量」を決めるために、置き場の全曲を測って、出力フォルダに CSV で書き出す。
-DB には何も書かない(DB の version も変えない)。
+曲の音の大きさ(LUFS)とピークを測って、DB(song.loudnessLufs・song.trackPeak)に入れる(docs/音量仕様.txt)。
+再生のときは、この値で音量を揃える(VolumeLevel.kt・PlaybackService.kt)。
 
 ・measureLoudnessOfFile: 1曲を端末のデコーダで PCM にしながら、LoudnessMeter.kt で測る。
-  これは本番(音量を揃える機能)でも、そのまま使うつもり。
-・LoudnessSurveyLog: 出力/音量測定_日時.csv。1曲測るごとに1行書き足し、すぐ記憶装置へ書き出す
-  (途中でアプリが落ちても、そこまでの分は残る)。
+・measureAndSaveSong: 1曲を測って DB に書く。単曲の登録のあとに、裏で呼ぶ(RegisterScreen.kt)。
+・runLoudnessMeasure: まだ測っていない曲(trackPeak が null)を全部測って DB に書く(尋常ならざるモードの[音量を測る])。
+    出力フォルダに下調べのときの CSV(出力/音量測定_*.csv の一番新しいもの)があれば、まずそこから値を取り込む
+    (2546曲を測り直すと半日かかるため)。CSV で測れなかった行(error あり)は、測り直す。
+    何曲かを同時に測る(LOUDNESS_WORKERS)。1曲ずつだと実機で1曲あたり十数秒かかった
+    (端末のデコーダとのやりとりが、音声の小さな塊ごとに起きるためと見られる)。
+一括取り込みでは測らない(数百曲だと長くかかるため)。取り込んだあとに[音量を測る]で測る。
+全曲を一度デコードするので時間がかかる。IO スレッドで呼ぶこと。
 
-CSV の列: id, title, lufs, samplePeakDb, durationSec, sampleRate, channels, ext, error
-  lufs が空 = ほぼ無音で測れなかった。error が入っている行は、測れなかった曲(理由つき)。
-全曲を一度デコードするので時間がかかる。最初の版は1曲ずつ測っていて、実機で 1曲あたり十数秒かかった
-(端末のデコーダとのやりとりが、音声の小さな塊ごとに起きるためと見られる)。
-そこで runLoudnessSurvey は、何曲かを同時に測る(LOUDNESS_WORKERS)。
-また、前回の CSV(出力/音量測定_*.csv の一番新しいもの)があれば、その続きから測る(測り済みの曲は飛ばし、同じ CSV に書き足す)。
+下調べのときの CSV の列: id, title, lufs, samplePeakDb, durationSec, sampleRate, channels, ext, error
+  lufs が空 = ほぼ無音で測れなかった。error が入っている行は、測れなかった曲。
+(CSV を書き出す機能は、DB に書くようにしたので外した)
 */
 import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.io.OutputStreamWriter
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -142,99 +139,99 @@ fun measureLoudnessOfFile(file: File): LoudnessFileResult {
     }
 }
 
-private const val LOUDNESS_CSV_HEADER = "id,title,lufs,samplePeakDb,durationSec,sampleRate,channels,ext,error"
-
-/**
- * 出力/音量測定_日時.csv。1行ずつ書き足す。
- * continueFile を渡すと、新しく作らずに、そのファイルに書き足す(続きから測るとき)
- */
-class LoudnessSurveyLog(dirs: StorageDirs, continueFile: File? = null) {
-    val file: File
-
-    init {
-        if (continueFile != null) {
-            file = continueFile
-        } else {
-            val stamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US).format(Date())
-            dirs.output.mkdirs()
-            file = File(dirs.output, availableName(dirs.output, "音量測定_$stamp", ".csv"))
-            write(LOUDNESS_CSV_HEADER)
-        }
-    }
-
-    // 何曲かを同時に測るので、書き込みは1つずつ順番に(行が混ざらないように)
-    @Synchronized
-    fun write(line: String) {
-        FileOutputStream(file, true).use { out ->
-            val w = OutputStreamWriter(out, Charsets.UTF_8)
-            w.write(line + "\n")
-            w.flush()
-            out.fd.sync()
-        }
-    }
-
-    /** 1曲分の行。曲名や理由にカンマ・引用符・改行があっても崩れないように、"" で囲む */
-    fun writeSong(id: Long, title: String, ext: String, r: LoudnessFileResult?, error: String?) {
-        fun q(s: String) = "\"" + s.replace("\"", "\"\"").replace("\n", " ") + "\""
-        fun n(v: Double?, digits: Int) =
-            if (v == null || v.isNaN() || v.isInfinite()) "" else String.format(Locale.US, "%.${digits}f", v)
-        write(
-            listOf(
-                id.toString(),
-                q(title),
-                n(r?.result?.lufs, 2),
-                n(r?.result?.samplePeakDb, 2),
-                n(r?.durationSec, 1),
-                r?.sampleRate?.toString() ?: "",
-                r?.channels?.toString() ?: "",
-                ext,
-                q(error ?: "")
-            ).joinToString(",")
-        )
-    }
-}
-
 /** 何曲を同時に測るか。多すぎると端末が熱くなる・デコーダが足りなくなるので控えめに */
 const val LOUDNESS_WORKERS = 3
 
-/** 出力フォルダの中の、一番新しい「音量測定_*.csv」。無ければ null */
+/** 1曲を測って DB に書く。測れなかったら false(DB は変えない = 未測定のまま)。IO スレッドで呼ぶこと */
+suspend fun measureAndSaveSong(db: AppDatabase, dirs: StorageDirs, songId: Long, filePath: String): Boolean {
+    return try {
+        val r = measureLoudnessOfFile(dirs.fromRelativePath(filePath)).result
+        db.songDao().setLoudness(songId, r.lufs, peakLinearOf(r.samplePeakDb))
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        false
+    }
+}
+
+/** 出力フォルダの中の、一番新しい「音量測定_*.csv」(下調べのときのもの)。無ければ null */
 private fun latestSurveyFile(dirs: StorageDirs): File? =
     dirs.output.listFiles { f -> f.isFile && f.name.startsWith("音量測定_") && f.name.endsWith(".csv") }
         ?.maxByOrNull { it.lastModified() }
 
-/** CSV の中の、測り済みの曲ID(各行の最初の列)。見出しの行と、読めない行は飛ばす */
-private fun measuredIds(file: File): Set<Long> =
-    file.readLines(Charsets.UTF_8).mapNotNull { it.substringBefore(',').trim().toLongOrNull() }.toSet()
+/** CSV の1行を列に分ける("" で囲まれた列の中のカンマと "" に対応) */
+private fun splitCsvLine(line: String): List<String> {
+    val out = ArrayList<String>()
+    val sb = StringBuilder()
+    var quoted = false
+    var i = 0
+    while (i < line.length) {
+        val c = line[i]
+        when {
+            quoted && c == '"' && i + 1 < line.length && line[i + 1] == '"' -> { sb.append('"'); i++ }
+            c == '"' -> quoted = !quoted
+            !quoted && c == ',' -> { out += sb.toString(); sb.setLength(0) }
+            else -> sb.append(c)
+        }
+        i++
+    }
+    out += sb.toString()
+    return out
+}
 
-/** 進み具合 */
-class LoudnessProgress(val done: Int, val total: Int, val failed: Int, val skipped: Int, val path: String)
+/** 下調べの CSV から読めた1曲分。lufs が null = 無音に近くて測れなかった */
+private class SurveyRow(val lufs: Double?, val peakDb: Double)
+
+/** 下調べの CSV を読む。測れなかった行(error あり・ピークが無い)は入れない */
+private fun readSurvey(file: File): Map<Long, SurveyRow> {
+    val map = HashMap<Long, SurveyRow>()
+    for (line in file.readLines(Charsets.UTF_8)) {
+        val cols = splitCsvLine(line)
+        if (cols.size < 9) continue
+        val id = cols[0].trim().toLongOrNull() ?: continue   // 見出しの行は数字でないので飛ぶ
+        if (cols[8].isNotBlank()) continue                    // error あり → 測り直す
+        val peak = cols[3].trim().toDoubleOrNull() ?: continue
+        map[id] = SurveyRow(cols[2].trim().toDoubleOrNull(), peak)
+    }
+    return map
+}
+
+/** 進み具合。imported = CSV から取り込んだ曲数 */
+class LoudnessProgress(val done: Int, val total: Int, val failed: Int, val imported: Int)
 
 /**
- * 全曲を測って CSV に書き足す。前回の CSV があれば、その続きから(測り済みの曲は飛ばす)。
+ * まだ測っていない曲を全部測って DB に書く。下調べの CSV があれば、先にそこから取り込む。
  * @param isCancelled true を返したら、測っている曲が終わったところで止める
  * @param onProgress  1曲終わるごとに呼ぶ(メインスレッドで)
  * @return 最後の進み具合
  */
-suspend fun runLoudnessSurvey(
+suspend fun runLoudnessMeasure(
     db: AppDatabase,
     dirs: StorageDirs,
     isCancelled: () -> Boolean,
     onProgress: (LoudnessProgress) -> Unit
 ): LoudnessProgress {
-    val songs = withContext(Dispatchers.IO) { db.songDao().allPlayable() }
-    val (log, measured) = withContext(Dispatchers.IO) {
-        val prev = latestSurveyFile(dirs)
-        val ids = prev?.let { measuredIds(it) } ?: emptySet()
-        if (prev != null && ids.isNotEmpty()) LoudnessSurveyLog(dirs, prev) to ids
-        else LoudnessSurveyLog(dirs) to emptySet<Long>()
+    val dao = db.songDao()
+    // ① 下調べの CSV から取り込む
+    val imported = withContext(Dispatchers.IO) {
+        val survey = latestSurveyFile(dirs)?.let { readSurvey(it) } ?: emptyMap()
+        var n = 0
+        if (survey.isNotEmpty()) {
+            for (s in dao.unmeasuredPlayable()) {
+                val row = survey[s.id] ?: continue
+                dao.setLoudness(s.id, row.lufs, peakLinearOf(row.peakDb))
+                n++
+            }
+        }
+        n
     }
-    val todo = songs.filter { it.id !in measured }
-    val path = dirs.toRelativePath(log.file) ?: log.file.path
-    val skipped = songs.size - todo.size
+    // ② 残りを測る
+    val todo = withContext(Dispatchers.IO) { dao.unmeasuredPlayable() }
     val next = AtomicInteger(0)
     val done = AtomicInteger(0)
     val failed = AtomicInteger(0)
-    fun progress() = LoudnessProgress(done.get(), todo.size, failed.get(), skipped, path)
+    fun progress() = LoudnessProgress(done.get(), todo.size, failed.get(), imported)
     onProgress(progress())
 
     coroutineScope {
@@ -244,16 +241,7 @@ suspend fun runLoudnessSurvey(
                     val i = next.getAndIncrement()
                     if (i >= todo.size) break
                     val s = todo[i]
-                    val file = dirs.fromRelativePath(s.filePath)
-                    try {
-                        val r = measureLoudnessOfFile(file)
-                        log.writeSong(s.id, s.title, file.extension.lowercase(), r, null)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        failed.incrementAndGet()
-                        log.writeSong(s.id, s.title, file.extension.lowercase(), null, e.message ?: e.javaClass.simpleName)
-                    }
+                    if (!measureAndSaveSong(db, dirs, s.id, s.filePath)) failed.incrementAndGet()
                     done.incrementAndGet()
                     val p = progress()
                     withContext(Dispatchers.Main) { onProgress(p) }

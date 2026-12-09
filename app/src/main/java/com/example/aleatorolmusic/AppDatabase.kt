@@ -14,7 +14,7 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 
 // DBの version。Backup.kt のバックアップ判定でも使う
-const val DB_VERSION = 15
+const val DB_VERSION = 16
 
 @Database(
     entities = [Song::class, Artist::class, ArtistName::class, SongCredit::class,

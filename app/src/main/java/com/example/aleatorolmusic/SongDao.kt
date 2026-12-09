@@ -14,6 +14,16 @@ data class RoleName(val role: String, val name: String?)
 // 再生(P1)用: 次に流す曲を決めるのに要る列だけ(NextSongPicker.kt)
 data class PlayPick(val id: Long, val title: String, val filePath: String)
 
+// 再生用: PlayPick に、音量を決めるのに要る列(VolumeLevel.kt の playbackGainDb)を足したもの
+data class PlayPickLevel(
+    val id: Long,
+    val title: String,
+    val filePath: String,
+    val loudnessLufs: Double?,
+    val trackPeak: Double?,
+    val volumeChoice: Int
+)
+
 // 再生(P1)用: 画面に出す「いまの曲」の情報。取得するのは曲名と好感度だけ(docs/再生仕様.txt 第5節)
 data class NowPlayingInfo(val title: String, val affinity: Double)
 
@@ -31,8 +41,20 @@ interface SongDao {
 
     // 再生(P1)の仮の選び方: ファイルのある曲から、完全にランダムに1曲。1曲も無ければ null。
     // ORDER BY RANDOM() は全曲を並べ替えるが、2万曲でも数ミリ秒程度(曲を変えるときに1回だけ呼ぶ)
-    @Query("SELECT id, title, filePath FROM song WHERE filePath IS NOT NULL ORDER BY RANDOM() LIMIT 1")
-    suspend fun pickRandomPlayable(): PlayPick?
+    // 音量を決める列(loudnessLufs・trackPeak・volumeChoice)も一緒に読む
+    @Query(
+        "SELECT id, title, filePath, loudnessLufs, trackPeak, volumeChoice FROM song " +
+            "WHERE filePath IS NOT NULL ORDER BY RANDOM() LIMIT 1"
+    )
+    suspend fun pickRandomPlayable(): PlayPickLevel?
+
+    // まだ音量を測っていない曲(trackPeak が null)の全部(ID順)。LoudnessSurvey.kt が測る
+    @Query("SELECT id, title, filePath FROM song WHERE filePath IS NOT NULL AND trackPeak IS NULL ORDER BY id")
+    suspend fun unmeasuredPlayable(): List<PlayPick>
+
+    // 測った音量を書く。lufs は無音に近くて測れなかったら null。peak は 1.0 が上限(無音なら 0)
+    @Query("UPDATE song SET loudnessLufs = :lufs, trackPeak = :peak WHERE id = :id")
+    suspend fun setLoudness(id: Long, lufs: Double?, peak: Double)
 
     // ファイルのある曲の全部(ID順)。音量の下調べ(LoudnessSurvey.kt)で、全曲を測るときに使う
     @Query("SELECT id, title, filePath FROM song WHERE filePath IS NOT NULL ORDER BY id")

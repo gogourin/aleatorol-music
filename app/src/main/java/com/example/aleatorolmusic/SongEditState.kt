@@ -186,7 +186,9 @@ data class SongForm(
     // ---- BPM ----
     val bpm: BpmInput,
     val minBpm: BpmInput,
-    val maxBpm: BpmInput
+    val maxBpm: BpmInput,
+    // ---- 音量の好み(大きめ 1 / 標準 0 / 小さめ -1。VolumeLevel.kt の VolumeChoice)----
+    val volumeChoice: Int = 0
 )
 
 // DB の1曲分(Song)と作者行から、入力欄の初期値を作る
@@ -221,7 +223,8 @@ fun Song.toForm(
     memoText = extra.memoText,
     bpm = bpmInputOf(bpm),
     minBpm = bpmInputOf(minBpm),
-    maxBpm = bpmInputOf(maxBpm)
+    maxBpm = bpmInputOf(maxBpm),
+    volumeChoice = volumeChoice
 )
 
 // コンテンツ行で「コンテンツの入力がある」か(紐づけ済み、または名前・表記揺れに文字がある)。

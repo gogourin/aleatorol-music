@@ -15,6 +15,20 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
   (P2 の抽選に、そのままつながるように)
 ・「次の曲」が常に1曲あるので、スキップ(次へ)は、ふつうの「次の曲へ進む」で動く。
 
+節電(docs/再生仕様.txt 第8節「案C」):
+・曲を選んだら、すぐにそのファイルをまるごとメモリに読み込む(SongMemoryCache.kt)。
+  再生の部品は、メモリにあればメモリから読む(MemoryFirstDataSource)。記憶装置を読むのは曲の切り替わりの1回だけになる。
+・プレイリストから外れた曲はメモリからも捨てる。停止したら全部捨てる。
+音量(docs/音量仕様.txt):
+・曲ごとに「足す量(dB)」を、曲を選んだときに決めて MediaItem に入れておく(NextSongPicker.kt・VolumeLevel.kt)。
+  曲が変わったら(onMediaItemTransition)それを当てる(applyGain)。
+  下げる → player.volume(0〜1)。上げる → player.volume は 1 にして、LoudnessEnhancer(Android の音の効果)で上げる。
+  上げる量は、その曲の余裕(ピークを上限まで上げられる量)まで。上げない曲では LoudnessEnhancer を外す
+  (音の効果が付いていると、将来オーディオオフロードを使えなくなるため)。
+・メモリに載せない大きい曲(50MB 超)は、案B: ExoPlayer の読み込みの設定(LoadControl)で、まとめて読ませる。
+  「先読みが 1分を切ったら、10分先まで(または 16MB まで)一気に読む」。設定はプレイヤー全体で1つなので、
+  メモリに載せた曲にもかかる(メモリから読む回数も減るので、害は無い)。
+
 決めごと(docs/再生仕様.txt 第6節):
 ・電話などで止まったら、終わったあと自動で再開(オーディオフォーカスを Media3 に任せる)
 ・イヤホンを抜いたら一時停止
@@ -23,6 +37,12 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
 ・「前の曲へ」は作らない(通知などからも使えないようにする)
 */
 import android.content.Intent
+import android.media.audiofx.LoudnessEnhancer
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -52,6 +72,15 @@ const val PLAYBACK_CMD_START = "com.example.aleatorolmusic.START_NEW"
 // 上の命令の結果に入れる値の名前。true = 始められた / false = 流せる曲が無かった
 const val PLAYBACK_RESULT_STARTED = "started"
 
+// 読み込みの設定(案B。docs/再生仕様.txt 第8節)。
+// 先読みが LOAD_MIN_BUFFER_MS を切ったら読み始め、LOAD_MAX_BUFFER_MS 先まで(または LOAD_TARGET_BYTES まで)読んだら止める。
+// 読み始めと読み終わりの差を大きくして、「たまに一気に読む」形にする(標準は 50秒/50秒 で、少しずつ何度も読む)
+private const val LOAD_MIN_BUFFER_MS = 60_000              // 1分
+private const val LOAD_MAX_BUFFER_MS = 600_000             // 10分
+private const val LOAD_TARGET_BYTES = 16 * 1024 * 1024     // 16MB(圧縮したままの音声。192kbps なら約11分)
+private const val LOAD_FOR_PLAYBACK_MS = 2_500             // 再生を始めるのに要る量(標準のまま)
+private const val LOAD_FOR_REBUFFER_MS = 5_000             // 途切れたあと、再開するのに要る量(標準のまま)
+
 // 再生できない曲が続いたとき、次を試すまでに少し待つ(全部の曲が再生できない場合に、休みなく回り続けないように)
 private const val ERROR_RETRY_DELAY_MS = 300L
 
@@ -65,9 +94,22 @@ class PlaybackService : MediaSessionService() {
     // 「次の1曲」を選んでいる最中の処理(二重に足さないため)
     private var appendJob: Job? = null
 
+    // 音量を上げるときだけ使う、Android の音の効果。上げない曲では外す(null)
+    private var enhancer: LoudnessEnhancer? = null
+
+    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        // ファイルを開くとき、メモリに読み込んであればメモリから読む(SongMemoryCache.kt)
+        val mediaSourceFactory = DefaultMediaSourceFactory(MemoryFirstDataSource.Factory(DefaultDataSource.Factory(this)))
+        // 大きい曲(メモリに載せない曲)を、まとめて読ませる設定(案B)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(LOAD_MIN_BUFFER_MS, LOAD_MAX_BUFFER_MS, LOAD_FOR_PLAYBACK_MS, LOAD_FOR_REBUFFER_MS)
+            .setTargetBufferBytes(LOAD_TARGET_BYTES)
+            .build()
         val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
             // 音楽として鳴らす。true = オーディオフォーカスを Media3 に任せる
             // (電話などで一時停止し、終わったら再開する)
             .setAudioAttributes(
@@ -96,6 +138,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         scope.cancel()
+        SongMemoryCache.clear()
+        releaseEnhancer()
         session?.run {
             player.release()
             release()
@@ -120,14 +164,51 @@ class PlaybackService : MediaSessionService() {
         return true
     }
 
-    // 次の1曲を選ぶ(DBを読むので IO スレッドで)
+    // ---------- 音量 ----------
+
+    // いまの曲の「足す量(dB)」を当てる。下げるのは player.volume、上げるのは LoudnessEnhancer
+    @OptIn(UnstableApi::class)
+    private fun applyGain(player: Player, item: MediaItem) {
+        val gainDb = item.mediaMetadata.extras?.getDouble(EXTRA_GAIN_DB, 0.0) ?: 0.0
+        if (gainDb <= 0.0) {
+            releaseEnhancer()
+            player.volume = volumeOfGain(gainDb)
+            return
+        }
+        player.volume = 1f
+        val sessionId = (player as? ExoPlayer)?.audioSessionId ?: return
+        try {
+            val e = enhancer ?: LoudnessEnhancer(sessionId).also { enhancer = it }
+            e.setTargetGain((gainDb * 100).toInt())   // 単位は mB(100分の1 dB)
+            e.enabled = true
+        } catch (ex: Exception) {
+            // 端末が音の効果に対応していない → 上げずに流す
+            releaseEnhancer()
+        }
+    }
+
+    private fun releaseEnhancer() {
+        try {
+            enhancer?.release()
+        } catch (e: Exception) {
+        }
+        enhancer = null
+    }
+
+    // 次の1曲を選ぶ(DBを読むので IO スレッドで)。
+    // 選んだら、そのファイルをすぐにまるごとメモリに読み込む(節電。読めなくても、ふつうにファイルから流れる)
     private suspend fun pickNext(): MediaItem? =
-        withContext(Dispatchers.IO) { NextSongPicker.pick(this@PlaybackService) }
+        withContext(Dispatchers.IO) {
+            val item = NextSongPicker.pick(this@PlaybackService)
+            item?.localConfiguration?.uri?.let { SongMemoryCache.load(it) }
+            item
+        }
 
     // 再生をやめて、曲も空にする(=停止の状態。通知も消える)
     private fun stopAll(player: Player) {
         player.stop()
         player.clearMediaItems()
+        SongMemoryCache.clear()   // メモリに読み込んだ曲も捨てる
     }
 
     // いまの曲が最後なら、次の1曲を選んで足しておく
@@ -145,6 +226,12 @@ class PlaybackService : MediaSessionService() {
     private fun dropPlayed(player: Player) {
         val i = player.currentMediaItemIndex
         if (i > 0) player.removeMediaItems(0, i)
+        // プレイリストに残っている曲(いまの曲・次の曲)以外は、メモリからも捨てる
+        val keep = HashSet<String>()
+        for (j in 0 until player.mediaItemCount) {
+            player.getMediaItemAt(j).localConfiguration?.uri?.toString()?.let { keep += it }
+        }
+        SongMemoryCache.retainOnly(keep)
     }
 
     // ---------- 再生の出来事への反応 ----------
@@ -152,6 +239,13 @@ class PlaybackService : MediaSessionService() {
 
         // 曲が変わった(次の曲に進んだ・最初の曲が入った)
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mediaItem == null) {
+                // 曲が空になった(画面の[再生破棄]など)→ メモリに読み込んだ曲も全部捨てる
+                SongMemoryCache.clear()
+                releaseEnhancer()
+                return
+            }
+            applyGain(player, mediaItem)   // この曲の音量にする
             dropPlayed(player)
             ensureNextQueued(player)
         }

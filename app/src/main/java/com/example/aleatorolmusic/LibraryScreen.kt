@@ -4,7 +4,7 @@ package com.example.aleatorolmusic
 保存した再生バッグ(play_bag。PlayBag.kt)の一覧と、1つの再生バッグの編集画面を、この1ファイルで出す。
 
 画面は2つ:
-  一覧     [新しいバッグ][並べ替え] と、再生バッグを開発者が決めた順(sortOrder)に並べたもの。
+  一覧     左上に[新しいバッグ]、右上に[並べ替え](並べ替え中は右上が[完了])と、再生バッグを開発者が決めた順(sortOrder)に並べたもの。
            青いバッグ = 検査して正当(checked = true)。右に[A][B](押すと、式を1行化して A・B に複製)
            赤いバッグ = 未検査かエラー。[A][B]は出さない
            並べ替えモードでは、[A][B]の場所に[↑][↓]が出る。直前に動かしたもの以外は少し暗くする
@@ -328,11 +328,14 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
     ) {
         if (!editing) {
             // ---------- 一覧 ----------
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 左上に[新しいバッグ]、右上に[並べ替え]。並べ替えモード中は、右上の同じ場所が[完了]になる
+            // (左の[新しいバッグ]は、並べ替え中は出さない)
+            Row(Modifier.fillMaxWidth()) {
+                if (!reorderMode) AppButton("新しいバッグ", { openEditor(null) })
+                Spacer(Modifier.weight(1f))   // 間を空けて、右のボタンを右端へ寄せる
                 if (reorderMode) {
                     AppButton("完了", { reorderMode = false; lastMovedId = null })
                 } else {
-                    AppButton("新しいバッグ", { openEditor(null) })
                     AppButton("並べ替え", { reorderMode = true; lastMovedId = null }, enabled = bags.size >= 2)
                 }
             }

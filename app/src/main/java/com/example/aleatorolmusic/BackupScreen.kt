@@ -6,7 +6,8 @@ package com.example.aleatorolmusic
   中身は Registrar.kt の scanOrphans / releaseOrphans。
   押す → 数えて確認ダイアログ → [実行]で戻す、の2段階。自動ではやらない
 ・音量を測る(仮。音量を揃える機能の下調べ)。置き場の全曲の LUFS を測り、出力フォルダに CSV で書き出す。
-  中身は LoudnessSurvey.kt。測っている間は画面を消さない。[中断]で止められる(そこまでの分は CSV に残る)
+  中身は LoudnessSurvey.kt。測っている間は画面を消さない。[中断]で止められる(そこまでの分は CSV に残る)。
+  前回の CSV があれば、その続きから測る(測り済みの曲は飛ばす)
 */
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -68,30 +69,17 @@ fun BackupScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
         loudCancel = false
         scope.launch {
             try {
-                val songs = withContext(Dispatchers.IO) { AppDatabase.get(context).songDao().allPlayable() }
-                val log = withContext(Dispatchers.IO) { LoudnessSurveyLog(dirs) }
-                val where = dirs.toRelativePath(log.file) ?: log.file.path
-                var done = 0
-                var failed = 0
-                for (s in songs) {
-                    if (loudCancel) break
-                    loudMessage = "測っています: ${done}/${songs.size}曲(失敗 ${failed})\n書き出し先: $where"
-                    withContext(Dispatchers.IO) {
-                        val file = dirs.fromRelativePath(s.filePath)
-                        try {
-                            val r = measureLoudnessOfFile(file)
-                            log.writeSong(s.id, s.title, file.extension.lowercase(), r, null)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            failed++
-                            log.writeSong(s.id, s.title, file.extension.lowercase(), null, e.message ?: e.javaClass.simpleName)
-                        }
-                    }
-                    done++
-                }
-                loudMessage = (if (loudCancel) "中断しました" else "終わりました") +
-                    ": ${done}/${songs.size}曲(失敗 ${failed})\n書き出し先: $where"
+                // 何曲かを同時に測る。前回の CSV があれば続きから(LoudnessSurvey.kt の runLoudnessSurvey)
+                fun text(p: LoudnessProgress, head: String) =
+                    "$head: ${p.done}/${p.total}曲(失敗 ${p.failed})" +
+                        (if (p.skipped > 0) "\n前回までに測った ${p.skipped}曲は飛ばしました" else "") +
+                        "\n書き出し先: ${p.path}"
+                val last = runLoudnessSurvey(
+                    AppDatabase.get(context), dirs,
+                    isCancelled = { loudCancel },
+                    onProgress = { p -> loudMessage = text(p, "測っています") }
+                )
+                loudMessage = text(last, if (loudCancel) "中断しました(もう一度押すと続きから)" else "終わりました")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

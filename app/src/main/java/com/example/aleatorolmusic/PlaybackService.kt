@@ -15,6 +15,11 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
   (P2 の抽選に、そのままつながるように)
 ・「次の曲」が常に1曲あるので、スキップ(次へ)は、ふつうの「次の曲へ進む」で動く。
 
+節電(docs/再生仕様.txt 第8節「案C」):
+・曲を選んだら、すぐにそのファイルをまるごとメモリに読み込む(SongMemoryCache.kt)。
+  再生の部品は、メモリにあればメモリから読む(MemoryFirstDataSource)。記憶装置を読むのは曲の切り替わりの1回だけになる。
+・プレイリストから外れた曲はメモリからも捨てる。停止したら全部捨てる。
+
 決めごと(docs/再生仕様.txt 第6節):
 ・電話などで止まったら、終わったあと自動で再開(オーディオフォーカスを Media3 に任せる)
 ・イヤホンを抜いたら一時停止
@@ -23,6 +28,10 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
 ・「前の曲へ」は作らない(通知などからも使えないようにする)
 */
 import android.content.Intent
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import android.os.Bundle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -65,9 +74,13 @@ class PlaybackService : MediaSessionService() {
     // 「次の1曲」を選んでいる最中の処理(二重に足さないため)
     private var appendJob: Job? = null
 
+    @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        // ファイルを開くとき、メモリに読み込んであればメモリから読む(SongMemoryCache.kt)
+        val mediaSourceFactory = DefaultMediaSourceFactory(MemoryFirstDataSource.Factory(DefaultDataSource.Factory(this)))
         val player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory)
             // 音楽として鳴らす。true = オーディオフォーカスを Media3 に任せる
             // (電話などで一時停止し、終わったら再開する)
             .setAudioAttributes(
@@ -96,6 +109,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         scope.cancel()
+        SongMemoryCache.clear()
         session?.run {
             player.release()
             release()
@@ -120,14 +134,20 @@ class PlaybackService : MediaSessionService() {
         return true
     }
 
-    // 次の1曲を選ぶ(DBを読むので IO スレッドで)
+    // 次の1曲を選ぶ(DBを読むので IO スレッドで)。
+    // 選んだら、そのファイルをすぐにまるごとメモリに読み込む(節電。読めなくても、ふつうにファイルから流れる)
     private suspend fun pickNext(): MediaItem? =
-        withContext(Dispatchers.IO) { NextSongPicker.pick(this@PlaybackService) }
+        withContext(Dispatchers.IO) {
+            val item = NextSongPicker.pick(this@PlaybackService)
+            item?.localConfiguration?.uri?.let { SongMemoryCache.load(it) }
+            item
+        }
 
     // 再生をやめて、曲も空にする(=停止の状態。通知も消える)
     private fun stopAll(player: Player) {
         player.stop()
         player.clearMediaItems()
+        SongMemoryCache.clear()   // メモリに読み込んだ曲も捨てる
     }
 
     // いまの曲が最後なら、次の1曲を選んで足しておく
@@ -145,6 +165,12 @@ class PlaybackService : MediaSessionService() {
     private fun dropPlayed(player: Player) {
         val i = player.currentMediaItemIndex
         if (i > 0) player.removeMediaItems(0, i)
+        // プレイリストに残っている曲(いまの曲・次の曲)以外は、メモリからも捨てる
+        val keep = HashSet<String>()
+        for (j in 0 until player.mediaItemCount) {
+            player.getMediaItemAt(j).localConfiguration?.uri?.toString()?.let { keep += it }
+        }
+        SongMemoryCache.retainOnly(keep)
     }
 
     // ---------- 再生の出来事への反応 ----------
@@ -152,6 +178,11 @@ class PlaybackService : MediaSessionService() {
 
         // 曲が変わった(次の曲に進んだ・最初の曲が入った)
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mediaItem == null) {
+                // 曲が空になった(画面の[再生破棄]など)→ メモリに読み込んだ曲も全部捨てる
+                SongMemoryCache.clear()
+                return
+            }
             dropPlayed(player)
             ensureNextQueued(player)
         }

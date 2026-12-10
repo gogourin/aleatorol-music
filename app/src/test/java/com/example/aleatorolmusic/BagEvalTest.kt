@@ -5,7 +5,7 @@ DB の代わりに、6曲だけの偽のデータ(FakeSource)で評価して、�
 例文は、なるべく docs/検索言語仕様.txt 第12節のものを使っている。
 
 偽のデータの中身(曲):
-  id 曲名            表示作者     長さ  カバー 再生 確認日        曲度 歌詞状態 BPM(単/最小/最大) 好感度
+  id 曲名            表示作者     長さ  カバー 再生 確認日        曲度 歌詞状態 BPM(単/最小/最大) アツさ
   1  生きる          Aさん        100   ×     0    未確認         3    3        150/-/-           1.5
   2  LIVE in Tokyo   B            250   ○     6    2026-12-06    -    -        -/64/256          -1.0
   3  live remix      (空欄)       ?     ×     1    2026-12-07    1    0        -/-/-              0
@@ -105,7 +105,7 @@ class BagEvalTest {
         "SRCH(count,0)" to setOf(1L),
         "SRCH(count,?)" to emptySet(),
         "NOT(SRCH(count,?))" to setOf(1L, 2, 3, 4, 5, 6),
-        "SRCH(aff,-2〜-1)" to setOf(2L, 5),
+        "SRCH(hot,-2〜-1)" to setOf(2L, 5),
         "SRCH(cover,1)" to setOf(2L, 5),
         "SRCH(sn,{0,3↑})" to setOf(1L, 4, 6),
         "SRCH(sn,1↑?)" to setOf(1L, 2, 3, 5, 6),
@@ -214,21 +214,21 @@ class BagEvalTest {
 
     @Test
     fun topN() = check(listOf(
-        "BIGGEST(aff,2,ALL())" to setOf(1L, 4),
+        "BIGGEST(hot,2,ALL())" to setOf(1L, 4),
         "SMALLEST(t,2,ALL())" to setOf(1L, 5),
         "SMALLEST?(t,1,ALL())" to setOf(3L),
         "BIGGEST?(t,1,ALL())" to setOf(3L),
         "BIGGEST(t,1,ALL())" to setOf(4L),
-        "BIGGEST(aff,50%,ALL())" to setOf(1L, 4, 6),
-        "BIGGEST(aff,-5,ALL())" to emptySet(),
-        "BIGGEST(aff,500%,ALL())" to setOf(1L, 2, 3, 4, 5, 6),
-        "BIGGEST(aff,2.8,ALL())" to setOf(1L, 4),
+        "BIGGEST(hot,50%,ALL())" to setOf(1L, 4, 6),
+        "BIGGEST(hot,-5,ALL())" to emptySet(),
+        "BIGGEST(hot,500%,ALL())" to setOf(1L, 2, 3, 4, 5, 6),
+        "BIGGEST(hot,2.8,ALL())" to setOf(1L, 4),
         "SMALLEST(chk,3,ALL())" to setOf(1L, 4, 5),
         // 30% × 10個 = 3個ちょうど(Double の誤差で 4 にならないこと)
         "SMALLEST(sgid,30%,{1,2,3,4,5,6,7,8,9,10})" to setOf(1L, 2, 3),
         // 存在しない曲IDの sgid はその数自身
         "SMALLEST(sgid,2,{-5,1,2,3})" to setOf(1L),
-        "BIGGEST(aff,10,SRCH(t,200↓))" to setOf(1L, 5, 6)
+        "BIGGEST(hot,10,SRCH(t,200↓))" to setOf(1L, 5, 6)
     ))
 
     @Test

@@ -63,7 +63,8 @@ enum class BagField(
     SN("sn", BagFieldKind.Number, sortable = true, aliases = listOf("曲度", "songness")),
     LYST("lyst", BagFieldKind.Number, sortable = true, aliases = listOf("歌詞状態", "歌詞ステータス", "歌詞ステ", "lyricsstatus")),
     COUNT("count", BagFieldKind.Number, sortable = true, aliases = listOf("再生回数", "回数", "playcount")),
-    AFF("aff", BagFieldKind.Number, sortable = true, aliases = listOf("好感度", "affinity", "fav")),
+    // アツさ(最近は飽きていないっぽい度。DB の列名は affinity のまま。docs/アツさ仕様.txt)
+    HOT("hot", BagFieldKind.Number, sortable = true, aliases = listOf("アツさ", "あつさ", "熱さ")),
     CHK("chk", BagFieldKind.Number, sortable = true, aliases = listOf("確認度", "確認", "確認日", "lastcheckedat")),
     COVER("cover", BagFieldKind.Number, sortable = true, aliases = listOf("カバー", "iscover")),
 

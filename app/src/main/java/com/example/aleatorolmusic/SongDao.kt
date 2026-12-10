@@ -24,7 +24,7 @@ data class PlayPickLevel(
     val volumeChoice: Int
 )
 
-// 再生(P1)用: 画面に出す「いまの曲」の情報。取得するのは曲名と好感度だけ(docs/再生仕様.txt 第5節)
+// 再生(P1)用: 画面に出す「いまの曲」の情報。取得するのは曲名とアツさだけ(docs/再生仕様.txt 第5節)
 data class NowPlayingInfo(val title: String, val affinity: Double)
 
 
@@ -60,7 +60,7 @@ interface SongDao {
     @Query("SELECT id, title, filePath FROM song WHERE filePath IS NOT NULL ORDER BY id")
     suspend fun allPlayable(): List<PlayPick>
 
-    // 再生中の曲の、曲名と好感度だけ(画面の一番上に出す)。無ければ null
+    // 再生中の曲の、曲名とアツさだけ(画面の一番上に出す)。無ければ null
     @Query("SELECT title, affinity FROM song WHERE id = :id")
     suspend fun nowPlayingInfo(id: Long): NowPlayingInfo?
 

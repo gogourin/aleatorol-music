@@ -9,7 +9,8 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-// 好感度(affinity)の範囲。書き込む側で value.coerceIn(AFFINITY_MIN, AFFINITY_MAX) を使うこと
+// アツさ(列名は affinity。最近は飽きていないっぽい度。AffinityRule.kt)の範囲。
+// 書き込む側で value.coerceIn(AFFINITY_MIN, AFFINITY_MAX) を使うこと
 const val AFFINITY_MIN = -2.0
 const val AFFINITY_MAX = 2.0
 
@@ -36,7 +37,8 @@ data class Song(
     val maxBpm: Double? = null,       // 変速曲の最大BPM
     val trackGainDb: Double? = null,  // 音量補正(dB)。ReplayGain の track gain。今は使っていない(P3 は loudnessLufs と volumeChoice で行う)
     val trackPeak: Double? = null,    // 最大振幅(サンプルピーク)。1.0 が最大。音量の測定(LoudnessSurvey.kt)が入れる。null = まだ測っていない
-    // 好感度 -2.0〜2.0。DBの初期値0は、マイグレーションのSQLと必ず一致させる
+    // アツさ -2.0〜2.0(列名は以前の呼び名「好感度」の affinity のまま)。再生のたびに AffinityRule.kt の式で変わる。
+    // DBの初期値0は、マイグレーションのSQLと必ず一致させる
     @ColumnInfo(defaultValue = "0") val affinity: Double = 0.0,
 
     // ---- version 16 で追加(音量を揃える。docs/音量仕様.txt) ----

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -122,6 +123,9 @@ fun ConfirmScreen(
     var songs by remember { mutableStateOf<Map<Long, Song>>(emptyMap()) } // 表示用の曲の中身
     var totalSongs by remember { mutableStateOf(0) }                       // 全曲数
     var pageIndex by remember { mutableStateOf(0) }                        // いま見ているページ(0始まり)
+    // 一覧のスクロール位置。ページごとに作り直すので、ページを送る(戻る)と先頭から表示される。
+    // 修正画面から戻ったときはページが同じなので、位置はそのまま残る
+    val listState = remember(pageIndex) { LazyListState() }
     var editingId by remember { mutableStateOf<Long?>(null) }              // 修正画面を開いている曲(null=一覧)
     var drawing by remember { mutableStateOf(false) }                      // 抽選中(と、その直後の待ち時間)
     var message by remember { mutableStateOf<String?>(null) }              // 一覧の下に出す文
@@ -311,8 +315,9 @@ fun ConfirmScreen(
                     modifier = Modifier.padding(16.dp)
                 )
             } else {
-                                LazyColumn(
-                    Modifier
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp),

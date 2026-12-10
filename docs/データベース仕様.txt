@@ -364,6 +364,7 @@ rawFileName の扱い
 ・1ページ = 抽選10回(重複可)。9回は「乱数3回の最小値」番目、1回は「乱数1回」番目
   並びは lastCheckedAt 昇順、同じなら id 昇順(0=未確認が先頭)
 ・2ページ目以降は[次へ]を押したときに抽選して保存する。前のページに出た曲は候補から外す
+・ページを送る・戻すと、一覧は先頭から表示する(スクロール位置はページごと。修正画面から戻ったときは、元の位置のまま)
   (外すのをやめるなら ConfirmScreen.kt の drawNextPage の filter を消す)
 ・保存先は SharedPreferences「aleatorol_confirm」: day(日付キー) / pages(ページごとの曲ID) / done(今日保存した曲ID)
 ・「確認済み」は、修正画面で保存に成功した曲を done に記録して判定する(lastCheckedAt では判定しない)

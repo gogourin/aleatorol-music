@@ -663,6 +663,8 @@ private fun SongEditBody(
                         saveSong(db, song.id, form, confidence, System.currentTimeMillis())
                     }
                 }
+                // 新しく登録した曲は、裏で音量を測る(AutoLoudness.kt。保存は待たせない)
+                if (register != null) AutoLoudness.kick(context)
                 onSaved()
                 onClose()
             } catch (e: CancellationException) {

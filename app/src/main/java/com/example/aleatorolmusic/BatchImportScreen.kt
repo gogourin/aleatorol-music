@@ -238,6 +238,8 @@ fun BatchImportScreen(
             }
             runState = st
             preview = null   // 入力の中身が変わったので、下見はやり直し
+            // 登録した曲の音量を、裏で測る(AutoLoudness.kt。中断・失敗のときも、登録できた分は測る)
+            if (st.registered > 0) AutoLoudness.kick(context)
         }
     }
 

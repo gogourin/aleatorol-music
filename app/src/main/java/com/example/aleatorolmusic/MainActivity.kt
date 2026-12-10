@@ -39,6 +39,9 @@ class MainActivity : ComponentActivity() {
         // 使っていないように見えるが、起動時にDBを開く役割がある(バックアップからの復元が反映される)。
         val dao = AppDatabase.get(this).songDao()
 
+        // 前に測り残した曲(登録したあと、測り終わる前にアプリが終わった曲)の音量を、裏で測る(AutoLoudness.kt)
+        AutoLoudness.kick(this)
+
         setContent {
             var tab by remember { mutableStateOf(3) }   // 最初は本番の画面
             Column(Modifier.fillMaxSize().padding(top = 48.dp)) {

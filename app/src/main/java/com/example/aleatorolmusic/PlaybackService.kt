@@ -25,6 +25,13 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
   下げる → player.volume(0〜1)。上げる → player.volume は 1 にして、LoudnessEnhancer(Android の音の効果)で上げる。
   上げる量は、その曲の余裕(ピークを上限まで上げられる量)まで。上げない曲では LoudnessEnhancer を外す
   (音の効果が付いていると、将来オーディオオフロードを使えなくなるため)。
+オーディオオフロード(docs/再生仕様.txt 第9節。開発者の決定 2026-12-10: 案A):
+・音を作る処理を、端末の省電力な専用部品に任せる(CPU が休める)。基本はいつも頼む。
+・ただし音量を上げる曲(LoudnessEnhancer を使う曲)では切る(オフロード中は音の効果がかけられないため)。
+  切り替えると音を出す部品が作り直されるので、切り替わる曲の頭に短い途切れが出ることがある(開発者は了承済み)。
+・曲と曲のつなぎ目なし(ギャップレス)は条件にしない(条件にすると、端末によってはオフロード自体が使われなくなる。
+  ランダム再生なので、曲間に一瞬の間があってよい)。
+・実際にオフロードで流れているか(音の出口の作られ方)、曲の形式、端末の答えを OffloadStatus.kt に入れ、通常モードのデバッグ表示に出す。
 再生履歴とアツさ(docs/アツさ仕様.txt。書き込みは PlayLog.kt の PlayLogRecorder):
 ・曲が始まったら履歴に行を足し(未決)、終わり方が決まったら閉じてアツさに反映する(PlaySession)。
   完走 = 自動で次の曲へ進んだ・最後まで流れきった / スキップ = 次の曲へ飛ばした(そのときの位置が c)/
@@ -55,7 +62,14 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.Format
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.DecoderCounters
+import android.media.AudioManager
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -92,6 +106,9 @@ private const val REWIND_TO_START_MS = 3_000L
 // ↑ ただし、戻す前の位置がこれより前(始まってすぐ)なら、巻き戻しとはみなさない
 private const val REWIND_MIN_PLAYED_MS = 3_000L
 
+// オフロードに戻したあと、曲を頭から流し直すのは、再生位置がこれより前のときだけ(途中で聞いている曲は戻さない)
+private const val RESTART_AFTER_SWITCH_MAX_MS = 3_000L
+
 // 再生できない曲が続いたとき、次を試すまでに少し待つ(全部の曲が再生できない場合に、休みなく回り続けないように)
 private const val ERROR_RETRY_DELAY_MS = 300L
 
@@ -107,6 +124,9 @@ class PlaybackService : MediaSessionService() {
 
     // 音量を上げるときだけ使う、Android の音の効果。上げない曲では外す(null)
     private var enhancer: LoudnessEnhancer? = null
+
+    // オフロードをいま頼んでいるか(null = まだ一度も決めていない)。同じ値を何度も設定しないため
+    private var offloadOn: Boolean? = null
 
     // いま流している1回分の再生(履歴の行と対応)。終わり方が決まったら閉じて null にする
     private var playing: PlaySession? = null
@@ -138,6 +158,102 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)   // イヤホンが抜けたら一時停止
             .build()
         player.addListener(PlayerEvents(player))
+        // デバッグ表示用(OffloadStatus.kt): CPU を休ませているか
+        player.addAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
+            override fun onSleepingForOffloadChanged(sleepingForOffload: Boolean) {
+                OffloadStatus.setSleeping(sleepingForOffload)
+                PlaybackDebugLog.add("CPU 休み: $sleepingForOffload")
+            }
+        })
+        // デバッグ表示用: 音の出口が実際にオフロードで作られたか・曲の形式・端末の答え
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig
+            ) {
+                OffloadStatus.setTrack(audioTrackConfig.offload, audioTrackConfig.encoding, audioTrackConfig.sampleRate)
+                PlaybackDebugLog.add("音の出口を作った: ${trackText(audioTrackConfig)} / ${where(eventTime)}")
+            }
+            override fun onAudioTrackReleased(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig
+            ) {
+                PlaybackDebugLog.add("音の出口を捨てた: ${trackText(audioTrackConfig)} / ${where(eventTime)}")
+            }
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?
+            ) {
+                OffloadStatus.setFormat("${format.sampleMimeType} ${format.codecs ?: ""} ${format.sampleRate}Hz")
+                OffloadStatus.setDevice(askDeviceOffload())   // 曲が変わるたびに、いまの出力先でたずね直す
+                PlaybackDebugLog.add(
+                    "曲の形式: ${format.sampleMimeType} ${format.codecs ?: ""} ${format.sampleRate}Hz " +
+                        "遅延${format.encoderDelay} 詰め物${format.encoderPadding} / ${where(eventTime)}"
+                )
+            }
+            // ---- ここから下は、無音の件の記録用(PlaybackDebugLog.kt)----
+            override fun onAudioEnabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) {
+                PlaybackDebugLog.add("音の部品を使い始めた / ${where(eventTime)}")
+            }
+            override fun onAudioDisabled(eventTime: AnalyticsListener.EventTime, decoderCounters: DecoderCounters) {
+                PlaybackDebugLog.add("音の部品を止めた / ${where(eventTime)}")
+            }
+            override fun onAudioDecoderInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                decoderName: String,
+                initializedTimestampMs: Long,
+                initializationDurationMs: Long
+            ) {
+                PlaybackDebugLog.add("CPU 側のデコーダを作った: $decoderName / ${where(eventTime)}")
+            }
+            override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
+                PlaybackDebugLog.add("音の出口が進み始めた / ${where(eventTime)}")
+            }
+            override fun onAudioUnderrun(
+                eventTime: AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long
+            ) {
+                PlaybackDebugLog.add("音のデータが足りなくなった(${bufferSizeMs}ms、最後に渡してから${elapsedSinceLastFeedMs}ms)/ ${where(eventTime)}")
+            }
+            override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
+                PlaybackDebugLog.add("音の出口のエラー: $audioSinkError / ${where(eventTime)}")
+            }
+            override fun onAudioCodecError(eventTime: AnalyticsListener.EventTime, audioCodecError: Exception) {
+                PlaybackDebugLog.add("デコーダのエラー: $audioCodecError / ${where(eventTime)}")
+            }
+            override fun onVolumeChanged(eventTime: AnalyticsListener.EventTime, volume: Float) {
+                PlaybackDebugLog.add("音量(player.volume) = $volume / ${where(eventTime)}")
+            }
+            override fun onAudioSessionIdChanged(eventTime: AnalyticsListener.EventTime, audioSessionId: Int) {
+                PlaybackDebugLog.add("音のセッション = $audioSessionId")
+            }
+            override fun onMediaItemTransition(eventTime: AnalyticsListener.EventTime, mediaItem: MediaItem?, reason: Int) {
+                PlaybackDebugLog.add("---- 曲の切り替わり(理由$reason): 曲${mediaItem?.mediaId} 足す量${mediaItem?.mediaMetadata?.extras?.getDouble(EXTRA_GAIN_DB)}dB ----")
+            }
+            override fun onPositionDiscontinuity(
+                eventTime: AnalyticsListener.EventTime,
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                PlaybackDebugLog.add("位置が飛んだ(理由$reason): ${oldPosition.positionMs}ms → ${newPosition.positionMs}ms")
+            }
+            override fun onIsPlayingChanged(eventTime: AnalyticsListener.EventTime, isPlaying: Boolean) {
+                PlaybackDebugLog.add("再生中: $isPlaying / ${where(eventTime)}")
+            }
+            override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+                PlaybackDebugLog.add("状態: $state(1停止 2読込 3準備完了 4終わり)/ ${where(eventTime)}")
+            }
+            override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
+                PlaybackDebugLog.add("再生のエラー: $error / ${where(eventTime)}")
+            }
+        })
+        // [無音の記録を保存]を押したときの、そのときの様子
+        PlaybackDebugLog.snapshotProvider = { snapshot(player) }
+        setOffload(player, true)   // 基本はオフロードを頼む
         session = MediaSession.Builder(this, player)
             .setCallback(SessionCallback())
             .build()
@@ -153,10 +269,12 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        PlaybackDebugLog.snapshotProvider = null
         endSession(PlayResult.LOST, null, null)
         scope.cancel()
         SongMemoryCache.clear()
         releaseEnhancer()
+        OffloadStatus.reset()
         session?.run {
             player.release()
             release()
@@ -187,24 +305,57 @@ class PlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     private fun applyGain(player: Player, item: MediaItem) {
         val gainDb = item.mediaMetadata.extras?.getDouble(EXTRA_GAIN_DB, 0.0) ?: 0.0
+        PlaybackDebugLog.add("音量を当てる: 曲${item.mediaId} 足す量${"%.2f".format(gainDb)}dB 位置${player.currentPosition}ms")
         if (gainDb <= 0.0) {
+            // 対策(docs/再生仕様.txt 第9節「無音の不具合」): オフロードに戻るとき、まれに再生位置は進むのに無音になる。
+            // 実機で「曲の頭へ戻すと鳴る(途中へ動かしても鳴らない)」ことが分かったので、
+            // 切り替えたら、始まったばかりの今の曲を頭から流し直す。
+            // 流し直す前に音量を 0 にしておくので、最初の一瞬が2回聞こえることはない(曲の頭に短い無音が入るだけ)。
+            // 再生の部品への頼みごと(音量・設定・位置)は、頼んだ順に処理される
+            val restart = offloadOn == false && player.currentPosition < RESTART_AFTER_SWITCH_MAX_MS
+            if (restart) player.volume = 0f
             releaseEnhancer()
+            setOffload(player, true)          // 下げる(または そのまま)の曲は、オフロードで流す
+            if (restart) player.seekTo(player.currentMediaItemIndex, 0L)
             player.volume = volumeOfGain(gainDb)
             return
         }
+        setOffload(player, false)             // 上げる曲は、オフロードを切ってから音の効果をかける
         player.volume = 1f
         val sessionId = (player as? ExoPlayer)?.audioSessionId ?: return
         try {
             val e = enhancer ?: LoudnessEnhancer(sessionId).also { enhancer = it }
             e.setTargetGain((gainDb * 100).toInt())   // 単位は mB(100分の1 dB)
             e.enabled = true
+            PlaybackDebugLog.add("効果(LoudnessEnhancer)をかけた: ${(gainDb * 100).toInt()}mB セッション$sessionId")
         } catch (ex: Exception) {
             // 端末が音の効果に対応していない → 上げずに流す
+            PlaybackDebugLog.add("効果をかけられなかった: $ex")
             releaseEnhancer()
         }
     }
 
+    // オフロードを頼む / 切る。値が変わるときだけ、再生の部品の設定(TrackSelectionParameters)を書き換える。
+    // 書き換えると音を出す部品が作り直されるので、短い途切れが出ることがある
+    @OptIn(UnstableApi::class)
+    private fun setOffload(player: Player, on: Boolean) {
+        if (offloadOn == on) return
+        PlaybackDebugLog.add("オフロードを ${if (on) "頼む" else "切る"}(前: $offloadOn)位置${player.currentPosition}ms")
+        offloadOn = on
+        val mode = if (on) TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                   else TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        val prefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(mode)
+            .setIsGaplessSupportRequired(false)   // つなぎ目なしは条件にしない
+            .build()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setAudioOffloadPreferences(prefs)
+            .build()
+        OffloadStatus.setRequested(on)
+    }
+
     private fun releaseEnhancer() {
+        if (enhancer != null) PlaybackDebugLog.add("効果(LoudnessEnhancer)を外した")
         try {
             enhancer?.release()
         } catch (e: Exception) {
@@ -250,6 +401,35 @@ class PlaybackService : MediaSessionService() {
             player.getMediaItemAt(j).localConfiguration?.uri?.toString()?.let { keep += it }
         }
         SongMemoryCache.retainOnly(keep)
+    }
+
+    // ---------- 無音の件の記録用(PlaybackDebugLog.kt。原因が分かったら消す) ----------
+
+    // 出来事が起きたときの「どの曲の、どの位置か」
+    private fun where(t: AnalyticsListener.EventTime): String {
+        val id = if (t.windowIndex < t.timeline.windowCount)
+            t.timeline.getWindow(t.windowIndex, Timeline.Window()).mediaItem.mediaId else "-"
+        return "曲$id 位置${t.eventPlaybackPositionMs}ms"
+    }
+
+    // 音の出口の説明
+    @OptIn(UnstableApi::class)
+    private fun trackText(c: AudioSink.AudioTrackConfig): String =
+        "${if (c.offload) "オフロード" else "普通"} 形式${c.encoding} ${c.sampleRate}Hz 大きさ${c.bufferSize}"
+
+    // [無音の記録を保存]を押したときの様子(メインスレッドで呼ばれる)
+    @OptIn(UnstableApi::class)
+    private fun snapshot(player: ExoPlayer): String {
+        val am = getSystemService(AudioManager::class.java)
+        val effect = enhancer?.let {
+            try { "あり(有効=${it.enabled} 目標=${it.targetGain}mB)" } catch (e: Exception) { "あり(読めない: $e)" }
+        } ?: "なし"
+        return "様子: 再生中=${player.isPlaying} 状態=${player.playbackState} 曲=${player.currentMediaItem?.mediaId} " +
+            "位置=${player.currentPosition}ms 長さ=${player.duration}ms 音量=${player.volume} " +
+            "端末の音量=${am.getStreamVolume(AudioManager.STREAM_MUSIC)}/${am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)} " +
+            "端末が鳴っていると思っているか=${am.isMusicActive} 効果=$effect 頼んでいるオフロード=$offloadOn " +
+            "セッション=${player.audioSessionId}\n" +
+            OffloadStatus.state.value.debugText()
     }
 
     // ---------- 再生履歴とアツさ(PlayLog.kt) ----------

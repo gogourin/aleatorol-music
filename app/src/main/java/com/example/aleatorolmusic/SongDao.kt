@@ -48,6 +48,14 @@ interface SongDao {
     )
     suspend fun pickRandomPlayable(): PlayPickLevel?
 
+    // デバッグ用(無音の件。原因が分かったら消す): ファイルのある曲を、ランダムに n 曲。
+    // 「上げる曲と普通の曲を交互」のときに、この中から選ぶ(NextSongPicker.kt)
+    @Query(
+        "SELECT id, title, filePath, loudnessLufs, trackPeak, volumeChoice FROM song " +
+            "WHERE filePath IS NOT NULL ORDER BY RANDOM() LIMIT :n"
+    )
+    suspend fun pickRandomPlayableMany(n: Int): List<PlayPickLevel>
+
     // まだ音量を測っていない曲(trackPeak が null)の全部(ID順)。LoudnessSurvey.kt が測る
     @Query("SELECT id, title, filePath FROM song WHERE filePath IS NOT NULL AND trackPeak IS NULL ORDER BY id")
     suspend fun unmeasuredPlayable(): List<PlayPick>

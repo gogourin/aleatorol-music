@@ -1,12 +1,12 @@
 ==================================================
-曲データベース 仕様メモ(version 16 対応版)
+曲データベース 仕様メモ(version 17 対応版)
 ==================================================
 ※コードと食い違う場合は、コードが正。
 環境: Kotlin / Jetpack Compose / Room (androidx.room 2.8.5) / KSP 2.3.7
 DBファイル名: songs.db(定数 DB_NAME、Backup.kt に定義)
-現在のDB version: 16(定数 DB_VERSION、AppDatabase.kt に定義)
+現在のDB version: 17(定数 DB_VERSION、AppDatabase.kt に定義)
 minSdk: 23(ただしアプリは全ファイルアクセスを使うためAndroid 11以上のみ対応。食い違いは未修正)
-テーブルは11個(version 15 で play_bag を追加)。1個の情報は列、0〜多個の情報は別テーブル、が基本方針。
+テーブルは13個(version 15 で play_bag、version 17 で play_log・app_user を追加)。1個の情報は列、0〜多個の情報は別テーブル、が基本方針。
 
 --------------------------------------------------
 全体のルール
@@ -55,7 +55,7 @@ minSdk: 23(ただしアプリは全ファイルアクセスを使うためAndroi
   filePath         String?   保存フォルダのルートからの相対パス。例: 置き場/曲/12.曲名.作者.コンテンツ.m4a
                              単曲取り込み・一括取り込み(I1)で登録した曲には入る。古い仮の一括取り込みの曲はNULL
                              保存場所の設計は「単曲取り込み仕様.txt」を参照
-  playCount        Int       このアプリでの再生回数。初期値0(非NULL)。現状は未使用
+  playCount        Int       このアプリでの再生回数。初期値0(非NULL)。再生開始で +1、完走でもう +1(version 17 の版から数える。PlayLog.kt)
                              検索言語では count = playCount ÷ 2 として扱う(小数のまま)。
                              再生機能は、再生開始で +1、完走でさらに +1 する前提(再生機能の工程で実装)
   lastCheckedAt    Long      最終確認日時(ミリ秒)。非NULL、初期値0。
@@ -77,13 +77,13 @@ minSdk: 23(ただしアプリは全ファイルアクセスを使うためAndroi
   trackPeak        Double?   その曲の最大振幅(サンプルピーク)。1.0 が最大。音量の測定(LoudnessSurvey.kt)が入れる。
                              NULL = まだ測っていない(「測ったか」はこの列で見る)。
                              音量を上げるときに、割れない量(-20*log10(trackPeak) dB)までに抑えるのに使う
-  affinity         Double    好感度。非NULL、DBの初期値0、範囲 -2.0〜2.0
+  affinity         Double    アツさ(最近は飽きていないっぽい度。列名は以前の呼び名「好感度」のまま)。
+                             非NULL、DBの初期値0、範囲 -2.0〜2.0
                              範囲はDBの制約にせず、書き込む側で
                              coerceIn(AFFINITY_MIN, AFFINITY_MAX) する
                              (定数は Song.kt に定義)
                              ※ユーザーが変更できない読み取り専用の値(画面に出さない)。
-                               将来、スキップ等の記録から内部で算出する(実質は「飽きにくさ」)。
-                               今のDBには、その記録(再生履歴)を置く列・表がない=要設計
+                               再生のたびに再生履歴(play_log)と一緒に書き換える。式は「アツさ仕様.txt」
   ---- version 16 で追加(音量。音量仕様.txt)----
   loudnessLufs     Double?   測った聞こえる大きさ(LUFS)。NULL = 測っていない、またはほぼ無音で測れなかった
   volumeChoice     Int       音量の好み。非NULL、DBの初期値0。1 = 大きめ(+2.5dB)/ 0 = 標準 / -1 = 小さめ(-4dB)
@@ -174,6 +174,21 @@ minSdk: 23(ただしアプリは全ファイルアクセスを使うためAndroi
   ※ほかの表とのつながり(外部キー)は無い。式の中の曲ID・作者ID・コンテンツIDは文字のまま
   ※詳細は「検索言語仕様.txt」第9節、「ライブラリモード仕様.txt」第3節
 
+[play_log] 再生履歴(version 17 で追加。PlayLog.kt。詳しくは アツさ仕様.txt 第4節)
+  id               Long      主キー(AUTOINCREMENT)
+  songId           Long      song への外部キー(ON DELETE CASCADE)。索引 index_play_log_songId
+  startedAt        Long      再生を始めた時刻(ミリ秒)
+  route            Int       0 = シャッフル再生 / 1 = それ以外
+  result           Int?      NULL = 未決 / 0 = 行方不明 / 1 = スキップ / 2 = 完走 / 3 = 開始のみ / 4 = 再生できなかった
+  positionSec      Double?   c(スキップの位置。完走なら t)
+  durationSec      Double?   t(曲の長さ)
+
+[app_user] ユーザー(version 17 で追加。AppUser.kt。詳しくは アツさ仕様.txt 第5節)
+  id               Long      主キー(自動採番ではない)。1 = このデータの持ち主 / 2 以降 = 交換した相手(今は作らない)
+  uuid             String    UUIDv4。重複不可(索引 index_app_user_uuid)
+  name             String?   名前。今は NULL
+  ※id 1 の行は、DB を開くたびに「無ければ作る」(AppDatabase.kt の onOpen)
+
 ==================================================
 音量補正の方針
 ==================================================
@@ -244,7 +259,7 @@ rawFileName の扱い
 ・配布した版の Migration は、あとから書き換えない
 ・SQL の型・NULL可否・DEFAULT・索引名(index_表名_列名)は、Entity と完全に一致させる
 ・列の追加は簡単。列の削除・型変更・制約変更は表の作り直しが必要で難しい
-・Room は CHECK 制約を認識しないので、範囲の制約(好感度など)はアプリ側で行う
+・Room は CHECK 制約を認識しないので、範囲の制約(アツさなど)はアプリ側で行う
 ・履歴: 12 → 13 (MIGRATION_12_13)
     song に6列、content_name.isPrimary、content.parentId を追加。
     既存の content_name は、各コンテンツの「名前順で最小の名前」を標準表記にした
@@ -254,6 +269,7 @@ rawFileName の扱い
     (データありの状態での検証結果は、引き継ぎメモに記載なし。未確認として扱う)
           14 → 15 (MIGRATION_14_15。表 play_bag を追加するだけ。L1)
           15 → 16 (MIGRATION_15_16。song に loudnessLufs・volumeChoice を追加するだけ。音量)
+          16 → 17 (MIGRATION_16_17。表 play_log・app_user を追加するだけ。app_user の1行目は DB を開くたびに「無ければ作る」)
 ・開発中にDBを初期化したいときは、端末のアプリ設定から「データを消去」する
 ・version を上げる前には、BackupScreen でバックアップを取っておく
 
@@ -365,7 +381,7 @@ rawFileName の扱い
 ・作者の統合: Bの名義と song_credit を INSERT OR IGNORE でAへコピーしてから、Bを削除する
   ID 0(「不明」)は消す側にしない(IDの小さいほうが残るので自然に守られる)
 ・コンテンツの統合: Bを削除する前に、Bの子の parentId をAに付け替える
-・好感度は修正画面で触らない(読み取り専用)
+・アツさは修正画面で触らない(読み取り専用)
 
 ==================================================
 決めたが未実装のこと
@@ -385,4 +401,4 @@ rawFileName の扱い
     (A・B の置き場は L1 で作った。ライブラリモード仕様.txt 第6節)
     (確認機能と同じく DB のバックアップ対象外)
 ・(実装済み。version 16)音量補正。音量仕様.txt
-・好感度の算出と、その元になる再生履歴の記録(要設計)
+・(実装済み。version 17)アツさの算出と再生履歴。アツさ仕様.txt

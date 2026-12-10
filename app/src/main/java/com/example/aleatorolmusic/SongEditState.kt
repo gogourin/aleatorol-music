@@ -161,7 +161,7 @@ fun AuthorRow.linkedToMany(cs: List<ArtistCandidate>): AuthorRow {
 // ---------- 修正画面全体の入力値 ----------
 // 画面で「いま入力中の値」。
 // data class なので「==」で「元の値と同じか」を一発で比べられる(変更検知)。
-// 好感度(affinity)はユーザーに触らせない方針なので、ここには入れていない
+// アツさ(affinity)はユーザーに触らせない方針なので、ここには入れていない
 // (保存時は DB 上の今の値がそのまま残る)。
 data class SongForm(
     val title: String,

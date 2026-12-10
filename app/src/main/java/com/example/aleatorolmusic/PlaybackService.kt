@@ -25,6 +25,11 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
   下げる → player.volume(0〜1)。上げる → player.volume は 1 にして、LoudnessEnhancer(Android の音の効果)で上げる。
   上げる量は、その曲の余裕(ピークを上限まで上げられる量)まで。上げない曲では LoudnessEnhancer を外す
   (音の効果が付いていると、将来オーディオオフロードを使えなくなるため)。
+再生履歴とアツさ(docs/アツさ仕様.txt。書き込みは PlayLog.kt の PlayLogRecorder):
+・曲が始まったら履歴に行を足し(未決)、終わり方が決まったら閉じてアツさに反映する(PlaySession)。
+  完走 = 自動で次の曲へ進んだ・最後まで流れきった / スキップ = 次の曲へ飛ばした(そのときの位置が c)/
+  行方不明 = 再生破棄・停止・冒頭への巻き戻し・アプリを履歴から消した / 再生できなかった = エラー。
+・アプリが落ちて閉じられなかった行は、次にこのサービスが作られたときに行方不明として閉じる。
 ・メモリに載せない大きい曲(50MB 超)は、案B: ExoPlayer の読み込みの設定(LoadControl)で、まとめて読ませる。
   「先読みが 1分を切ったら、10分先まで(または 16MB まで)一気に読む」。設定はプレイヤー全体で1つなので、
   メモリに載せた曲にもかかる(メモリから読む回数も減るので、害は無い)。
@@ -49,6 +54,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -81,6 +87,11 @@ private const val LOAD_TARGET_BYTES = 16 * 1024 * 1024     // 16MB(圧縮した�
 private const val LOAD_FOR_PLAYBACK_MS = 2_500             // 再生を始めるのに要る量(標準のまま)
 private const val LOAD_FOR_REBUFFER_MS = 5_000             // 途切れたあと、再開するのに要る量(標準のまま)
 
+// 同じ曲の中で、この位置(ミリ秒)より前へ戻されたら「冒頭に巻き戻された」とみなす(行方不明で閉じて、新しい再生として数える)
+private const val REWIND_TO_START_MS = 3_000L
+// ↑ ただし、戻す前の位置がこれより前(始まってすぐ)なら、巻き戻しとはみなさない
+private const val REWIND_MIN_PLAYED_MS = 3_000L
+
 // 再生できない曲が続いたとき、次を試すまでに少し待つ(全部の曲が再生できない場合に、休みなく回り続けないように)
 private const val ERROR_RETRY_DELAY_MS = 300L
 
@@ -97,9 +108,14 @@ class PlaybackService : MediaSessionService() {
     // 音量を上げるときだけ使う、Android の音の効果。上げない曲では外す(null)
     private var enhancer: LoudnessEnhancer? = null
 
+    // いま流している1回分の再生(履歴の行と対応)。終わり方が決まったら閉じて null にする
+    private var playing: PlaySession? = null
+
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
+        // 前に落ちて閉じられなかった再生履歴を、行方不明として閉じる(このプロセスで1回だけ)
+        PlayLogRecorder.recoverPendingOnce(this)
         // ファイルを開くとき、メモリに読み込んであればメモリから読む(SongMemoryCache.kt)
         val mediaSourceFactory = DefaultMediaSourceFactory(MemoryFirstDataSource.Factory(DefaultDataSource.Factory(this)))
         // 大きい曲(メモリに載せない曲)を、まとめて読ませる設定(案B)
@@ -137,6 +153,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        endSession(PlayResult.LOST, null, null)
         scope.cancel()
         SongMemoryCache.clear()
         releaseEnhancer()
@@ -206,6 +223,7 @@ class PlaybackService : MediaSessionService() {
 
     // 再生をやめて、曲も空にする(=停止の状態。通知も消える)
     private fun stopAll(player: Player) {
+        endSession(PlayResult.LOST, null, null)   // 途中で止めた = 行方不明
         player.stop()
         player.clearMediaItems()
         SongMemoryCache.clear()   // メモリに読み込んだ曲も捨てる
@@ -234,6 +252,49 @@ class PlaybackService : MediaSessionService() {
         SongMemoryCache.retainOnly(keep)
     }
 
+    // ---------- 再生履歴とアツさ(PlayLog.kt) ----------
+
+    // 1回分の再生。logId は書き込み用のスレッドで行を足したあとに入る(0 = まだ・失敗)
+    private class PlaySession(val songId: Long) {
+        @Volatile var logId: Long = 0
+    }
+
+    // この曲の再生を始めたことを記録する(いまの再生が開いていたら、先に行方不明で閉じる)
+    private fun beginSession(item: MediaItem?) {
+        endSession(PlayResult.LOST, null, null)
+        val songId = item?.mediaId?.toLongOrNull() ?: return   // mediaId = 楽曲ID(NextSongPicker.kt)
+        val s = PlaySession(songId)
+        playing = s
+        val db = AppDatabase.get(this)
+        val now = System.currentTimeMillis()
+        PlayLogRecorder.launch { s.logId = PlayLogRecorder.start(db, songId, PlayRoute.SHUFFLE, now) }
+    }
+
+    // いまの再生を閉じる。positionMs = c(スキップの位置)、durationMs = t(分からなければ null。DB の長さを使う)。
+    // 完走なら c = t にする
+    private fun endSession(result: Int, positionMs: Long?, durationMs: Long?) {
+        val s = playing ?: return
+        playing = null
+        val t = durationMs?.takeIf { it > 0 && it != C.TIME_UNSET }?.let { it / 1000.0 }
+        val c = if (result == PlayResult.COMPLETE) t else positionMs?.takeIf { it >= 0 }?.let { it / 1000.0 }
+        val db = AppDatabase.get(this)
+        PlayLogRecorder.launch {
+            val id = s.logId
+            if (id > 0) PlayLogRecorder.finish(db, id, result, c, t)
+        }
+    }
+
+    // 飛ぶ前の曲(old)の長さ(ミリ秒)。分からなければ null(そのときは DB の長さを使う)。
+    // 念のため、プレイリストのその位置に同じ曲がまだあるときだけ読む
+    private fun durationOf(player: Player, old: Player.PositionInfo): Long? {
+        val tl = player.currentTimeline
+        val index = old.mediaItemIndex
+        if (index < 0 || index >= tl.windowCount) return null
+        val w = tl.getWindow(index, Timeline.Window())
+        if (old.mediaItem != null && w.mediaItem != old.mediaItem) return null
+        return if (w.durationMs == C.TIME_UNSET) null else w.durationMs
+    }
+
     // ---------- 再生の出来事への反応 ----------
     private inner class PlayerEvents(private val player: Player) : Player.Listener {
 
@@ -241,24 +302,61 @@ class PlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (mediaItem == null) {
                 // 曲が空になった(画面の[再生破棄]など)→ メモリに読み込んだ曲も全部捨てる
+                endSession(PlayResult.LOST, null, null)   // 再生破棄 = 行方不明
                 SongMemoryCache.clear()
                 releaseEnhancer()
                 return
             }
             applyGain(player, mediaItem)   // この曲の音量にする
+            // 再生履歴: 自動で進んだ・飛ばしたときは onPositionDiscontinuity で始めてある。
+            // それ以外(1曲目を入れた・エラーの曲を外して次になった など)は、ここで始める
+            if (playing == null || reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
+                beginSession(mediaItem)
+            }
             dropPlayed(player)
             ensureNextQueued(player)
         }
 
-        // 最後まで流れきった(次の1曲を足すのが間に合わなかったなど)→ 新しく選んで続ける
+        // 再生位置が飛んだ(次の曲へ進んだ・飛ばした・シークした)
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            val changed = oldPosition.mediaItemIndex != newPosition.mediaItemIndex
+            when {
+                // 自動で次の曲へ進んだ = 完走
+                reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION -> {
+                    endSession(PlayResult.COMPLETE, null, durationOf(player, oldPosition))
+                    beginSession(newPosition.mediaItem)
+                }
+                // 次の曲へ飛ばした = スキップ(飛ばす前の位置が c)
+                reason == Player.DISCONTINUITY_REASON_SEEK && changed -> {
+                    endSession(PlayResult.SKIP, oldPosition.positionMs, durationOf(player, oldPosition))
+                    beginSession(newPosition.mediaItem)
+                }
+                // 同じ曲の冒頭に巻き戻された = 行方不明で閉じて、新しい再生として数え直す
+                reason == Player.DISCONTINUITY_REASON_SEEK &&
+                    newPosition.positionMs < REWIND_TO_START_MS &&
+                    oldPosition.positionMs >= REWIND_MIN_PLAYED_MS &&
+                    newPosition.positionMs < oldPosition.positionMs -> {
+                    endSession(PlayResult.LOST, oldPosition.positionMs, durationOf(player, oldPosition))
+                    beginSession(newPosition.mediaItem)
+                }
+            }
+        }
+
+        // 最後まで流れきった(次の1曲を足すのが間に合わなかったなど)→ 完走として閉じ、新しく選んで続ける
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED && player.mediaItemCount > 0) {
+                endSession(PlayResult.COMPLETE, null, player.duration)
                 scope.launch { startNew(player) }
             }
         }
 
         // 再生できなかった(ファイルが無い・壊れているなど)→ その曲を外して次へ。何曲続いても止めない
         override fun onPlayerError(error: PlaybackException) {
+            endSession(PlayResult.ERROR, player.currentPosition, player.duration)   // アツさは変えない
             scope.launch {
                 delay(ERROR_RETRY_DELAY_MS)
                 if (player.mediaItemCount == 0) return@launch   // その間に再生破棄された

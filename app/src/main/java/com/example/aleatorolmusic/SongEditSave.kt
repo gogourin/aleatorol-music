@@ -12,7 +12,7 @@ import kotlin.math.roundToLong
 // confidence: 確度 0〜1(DBには保存しない。lastCheckedAt の計算にだけ使う)
 //
 // 保存の直前に DB から最新の1曲を読み直し、その上に form の値を重ねる。
-// 画面を開いたあとに DB 側(好感度など)が変わっていても、それを巻き戻さないため
+// 画面を開いたあとに DB 側(アツさなど)が変わっていても、それを巻き戻さないため
 suspend fun saveSong(
     db: AppDatabase,
     songId: Long,

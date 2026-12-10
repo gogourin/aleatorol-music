@@ -476,7 +476,7 @@ class BagChecker(private val source: String) {
         val fieldNode = call.args[0]
         val ft = typeOf(fieldNode)
         if (ft !is Typed.TField) {
-            fail(BagErrorCode.T2, fieldNode, "$name の1番目には、項目名(t や aff など)を書きます(${isA(fieldNode, ft)})。")
+            fail(BagErrorCode.T2, fieldNode, "$name の1番目には、項目名(t や hot など)を書きます(${isA(fieldNode, ft)})。")
         }
         val field = ft.f
         if (!field.sortable) {

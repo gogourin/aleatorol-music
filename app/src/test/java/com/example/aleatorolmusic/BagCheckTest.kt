@@ -79,8 +79,8 @@ class BagCheckTest {
         "SRCH(chk,2026-12-06)",
         "SRCH(chk,2026-12-01〜2026-12-31)",
         "SRCH(chk,<2026-12-01)",
-        "SRCH(aff,1↑)",
-        "SRCH(aff,-2〜-1)",
+        "SRCH(hot,1↑)",
+        "SRCH(hot,-2〜-1)",
         "SRCH(count,0)",
         "SRCH(count,<3)",
         "OR(AND[SRCH(t,320↓),SRCH(sn,1↑?)],AND[SRCH(t,30↓),NOT(SRCH(memo,'nsfw'))],SRCH(cpnm,'蜜柑星p',2↑))",
@@ -92,17 +92,17 @@ class BagCheckTest {
         "NOT(SRCH(memo,\"\"))",
         "ALL()",
         "全曲()",
-        "BIGGEST(aff,30%,ALL())",
+        "BIGGEST(hot,30%,ALL())",
         "SMALLEST(count,100,ALL())",
         "SMALLEST(chk,50,ALL())",
         "SMALLEST?(sn,30,ALL())",
-        "BIGGEST(aff,10,SRCH(t,300↓))",
-        "AND(SRCH(t,300↓),BIGGEST(aff,10,ALL()))",
+        "BIGGEST(hot,10,SRCH(t,300↓))",
+        "AND(SRCH(t,300↓),BIGGEST(hot,10,ALL()))",
         "RAND(20,SRCH(t,<200))",
         "RAND(10%,ALL())",
         "RAND(LEN(SRCH(cover,1)),SRCH(cover,0))",
-        "BIGGEST(aff,-5,ALL())",
-        "BIGGEST(aff,500%,ALL())",
+        "BIGGEST(hot,-5,ALL())",
+        "BIGGEST(hot,500%,ALL())",
         "SRCH(count,LEN(SRCH(cover,1))↑)",
         "OR({2},{38,28},)",
         "AND(SRCH(t,5〜200),SRCH(sn,3),)",
@@ -202,7 +202,7 @@ class BagCheckTest {
             "SRCH(sgnm,“生”)", "SRCH(sgnm,‘live’)",     // “ ” と ‘ ’
             "SRCH(sgnm,\"a\\\"b\")",                     // \" のエスケープ
             "SRCH(chk,2026/12/6)", "SRCH(chk,2026-1-2〜2026-12-31)", "SRCH(chk,1765000000000↑)",
-            "SRCH(aff,-2〜-1)",
+            "SRCH(hot,-2〜-1)",
             "小さい順?(sn,30,全曲())", "SMALLEST? (sn,30,ALL())",
             "RAND(12.5%,ALL())", "RAND(-30%,ALL())",
             "SRCH(t,LEN({1,2})〜LEN({1,2,3}))"
@@ -293,7 +293,7 @@ class BagCheckTest {
     fun percentOnlyInCountPosition() {
         assertEquals(BagErrorCode.T7, errorOf("SRCH(t,{30%})").code)
         assertEquals(BagErrorCode.T7, errorOf("LEN(30%)").code)
-        assertNull(bagCheck("BIGGEST(aff,LEN({1,2})%,ALL())").error)
+        assertNull(bagCheck("BIGGEST(hot,LEN({1,2})%,ALL())").error)
     }
 
     @Test
@@ -307,8 +307,8 @@ class BagCheckTest {
 
     @Test
     fun usedFieldsAreCollected() {
-        val r = bagCheck("AND(SRCH(t,5↑),BIGGEST(aff,3,SRCH(sgnm,'a')))")
-        assertEquals(setOf(BagField.T, BagField.AFF, BagField.SGNM), r.usedFields)
+        val r = bagCheck("AND(SRCH(t,5↑),BIGGEST(hot,3,SRCH(sgnm,'a')))")
+        assertEquals(setOf(BagField.T, BagField.HOT, BagField.SGNM), r.usedFields)
     }
 
     @Test

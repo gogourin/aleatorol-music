@@ -171,7 +171,7 @@ fun MusicPlayerScreen() {
     /** いまのバッグA・B(通常モードのデバッグ表示用。MainBagsStore.kt) */
     val mainBags by remember { MainBagsStore.state(context) }.collectAsState()
 
-    /** 今の曲の、曲名と好感度(取得するのはこの2つだけ。docs/再生仕様.txt 第5節)。曲が無いときは null */
+    /** 今の曲の、曲名とアツさ(取得するのはこの2つだけ。docs/再生仕様.txt 第5節)。曲が無いときは null */
     val nowSongId = player.songId
     val nowPlaying by produceState<NowPlayingInfo?>(initialValue = null, nowSongId) {
         value = if (nowSongId == null) null else withContext(Dispatchers.IO) {

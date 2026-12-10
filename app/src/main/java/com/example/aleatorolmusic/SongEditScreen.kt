@@ -23,7 +23,7 @@ package com.example.aleatorolmusic
   このファイル       … 画面全体の組み立てと、状態の持ち主
 
 編集できるのは 曲名 / 別名 / 表示作者 / 作者(行) / コンテンツ(行) / カバー / 曲度 / 音量の好み / BPM / メモ / 歌詞。
-好感度はユーザーに触らせない。
+アツさはユーザーに触らせない。
 */
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background

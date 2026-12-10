@@ -225,7 +225,7 @@ class BagEvaluator(
         BagField.SN -> s.songness?.toDouble()
         BagField.LYST -> s.lyricsStatus?.toDouble()
         BagField.COUNT -> s.playCount / 2.0          // 再生開始と完走の合計の半分
-        BagField.AFF -> s.affinity
+        BagField.HOT -> s.affinity
         BagField.CHK -> s.lastCheckedAt.toDouble()
         BagField.COVER -> if (s.isCover) 1.0 else 0.0
         BagField.BPMS -> s.bpm
@@ -247,7 +247,7 @@ class BagEvaluator(
     private fun evalSrch(s: BagSet.Srch): Set<Double> {
         val f = s.field
         return when (f) {
-            BagField.SGID, BagField.T, BagField.SN, BagField.LYST, BagField.COUNT, BagField.AFF,
+            BagField.SGID, BagField.T, BagField.SN, BagField.LYST, BagField.COUNT, BagField.HOT,
             BagField.CHK, BagField.COVER, BagField.BPMS, BagField.BPMMIN, BagField.BPMMAX,
             BagField.BPMLO, BagField.BPMHI -> {
                 val m = rangeMatcher(s.range!!)

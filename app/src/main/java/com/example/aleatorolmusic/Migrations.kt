@@ -94,8 +94,35 @@ val MIGRATION_15_16 = object : Migration(15, 16) {
     }
 }
 
+// 16 → 17: 再生履歴(play_log)とユーザー(app_user)の表を追加(docs/アツさ仕様.txt)。
+// app_user の1行目(持ち主)は、ここでは入れない。DB を開くたびに AppDatabase の onOpen で「無ければ作る」
+val MIGRATION_16_17 = object : Migration(16, 17) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS play_log (" +
+                "id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                "songId INTEGER NOT NULL, " +
+                "startedAt INTEGER NOT NULL, " +
+                "route INTEGER NOT NULL, " +
+                "result INTEGER, " +
+                "positionSec REAL, " +
+                "durationSec REAL, " +
+                "FOREIGN KEY(songId) REFERENCES song(id) ON UPDATE NO ACTION ON DELETE CASCADE)"
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_play_log_songId ON play_log(songId)")
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS app_user (" +
+                "id INTEGER NOT NULL, " +
+                "uuid TEXT NOT NULL, " +
+                "name TEXT, " +
+                "PRIMARY KEY(id))"
+        )
+        db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_app_user_uuid ON app_user(uuid)")
+    }
+}
+
 // 登録する Migration の一覧。Migration を新しく作ったら、ここにも足す(足し忘れるとクラッシュする)
-val ALL_MIGRATIONS = arrayOf(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16)
+val ALL_MIGRATIONS = arrayOf(MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17)
 
 // バックアップを戻せる一番古い version。Migration の出発点のうち一番小さいもの
 // (これより古いファイルは、変換手順がないので開けない)

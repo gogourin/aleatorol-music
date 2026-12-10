@@ -15,6 +15,8 @@
 改訂4: 2026-12-08  改行の弱体化(引用符と ⦑⦒ の中の改行も無視する)、「再生バッグの1行化」を追加(第7.1節)、
         エラーのある式も保存できるように変更(第8.1節)、保存形式に並び順と検査済みの印を追加(第9節)。
         まだ保存された再生バッグが無いので、langVersion は 1 のまま。
+改訂5: 2026-12-10  項目 aff(好感度)を hot(アツさ)に改名。旧名は別名にも残さない(開発者の決定)。
+        開発中なので langVersion は 1 のまま。旧名を使って保存した式は、検査し直すとエラーになる。
 
 --------------------------------------------------
 0. この文書の使い方
@@ -42,8 +44,8 @@
     バッグの中の抽選方式 / 複数バッグの確率混合(再生モード側)
     保存・管理の画面(docs/ライブラリモード仕様.txt) / 補助ボタン等の入力UI(L2。保留)
     作曲度・関連度の対応表の画面と保存(別工程。契約だけ第10節に書く)
-    好感度の算出
-・好感度(aff)や再生回数(count)は、検索の条件として使える。値の作り方は範囲外。
+    アツさの算出(docs/アツさ仕様.txt)
+・アツさ(hot)や再生回数(count)は、検索の条件として使える。値の作り方は範囲外。
 
 --------------------------------------------------
 2. 型
@@ -142,8 +144,9 @@
   count  再生回数。song.playCount ÷ 2(小数のまま。再生開始と完走の合計の半分)。NULLなし。
          別名: 再生回数, 回数, playcount
          ※別名 playcount は DB の列名と同じ綴りだが、値は半分(2で割った値)。
-  aff    好感度。song.affinity。-2.0〜2.0。NULLなし。
-         別名: 好感度, affinity, fav
+  hot    アツさ(最近は飽きていないっぽい度)。song.affinity。-2.0〜2.0。NULLなし。docs/アツさ仕様.txt
+         別名: アツさ, あつさ, 熱さ
+         (2026-12-10 に aff から改名。旧名 aff・好感度・affinity・fav は使えなくなった)
   chk    最終確認日時。song.lastCheckedAt(ミリ秒)。NULLなし。
          0 は「未確認」という値であり、NULL ではない(SRCH(chk,0) = 未確認の曲)。
          日付で書ける(第4.5節)。
@@ -238,7 +241,7 @@
 ・集合の NOT は補集合なので、NULL の曲も含める。
     NOT(SRCH(t,200↓)) = 200秒超の曲 + 長さ不明の曲
     長さ不明を除くなら AND(NOT(SRCH(t,200↓)),NOT(SRCH(t,?)))
-・NULL にならない項目(count, aff, chk, cover など)に ? を使っても、エラーにはしない。
+・NULL にならない項目(count, hot, chk, cover など)に ? を使っても、エラーにはしない。
   ? の部分は「該当なし」になる(7↑? は 7↑ と同じ)。
 
 4.3 区間の逆順
@@ -386,7 +389,7 @@
                           それ以外の項目に3つ目以降があれば T5。
                           別名: SEARCH, 検索
     値の型は項目で決まる:
-      数値の項目(sgid cpid ctid t sn lyst count aff chk cover と BPM 6項目) → 範囲の場所
+      数値の項目(sgid cpid ctid t sn lyst count hot chk cover と BPM 6項目) → 範囲の場所
       文字列の項目(sgnm cpnm dpcp content memo lyrics)                  → パターンの場所
       role / rel                                                          → パターンの場所または範囲の場所
 
@@ -406,7 +409,7 @@
                             別名: LARGEST, HIGHEST, 大きい順
   BIGGEST?(項目,N,集合)    同じだが、NULL は最初(最大として扱う)。
                             別名: LARGEST?, HIGHEST?, 大きい順?
-・使える項目: sgid t sn lyst count aff chk cover bpmlo bpmhi bpms bpmmin bpmmax
+・使える項目: sgid t sn lyst count hot chk cover bpmlo bpmhi bpms bpmmin bpmmax
   (1曲に値が1つの数値の項目だけ。cpid ctid bpm と文字列の項目はエラー T4)
 ・「?」付きの名前は、? の直後に ( か [ が続くときだけ、名前の一部とみなす。
 ・集合の曲数が N 以下なら、集合をそのまま返す。
@@ -769,13 +772,13 @@
 ・NOT(SRCH(bpm,?)) ⇒ bpms・bpmmin・bpmmax が3つとも埋まっている曲
 ・AND(SRCH(bpmlo,?),SRCH(bpmhi,?)) ⇒ 公式の発表が全く無い曲
 
-12.6 確認日時・好感度・再生回数
+12.6 確認日時・アツさ・再生回数
 ・SRCH(chk,0) ⇒ 未確認の曲
 ・SRCH(chk,2026-12-06) ⇒ 値が12月6日に当たる曲(確度 1.00 で12月6日に確認した曲など)
 ・SRCH(chk,2026-12-01〜2026-12-31) ⇒ 値が12月中に当たる曲(確度 1.00 で12月中に確認した曲など)
 ・SRCH(chk,<2026-12-01) ⇒ 12月1日より前に確認した曲(0=未確認も入る)
-・SRCH(aff,1↑) ⇒ 好感度が1以上の曲
-・SRCH(aff,-2〜-1) ⇒ 好感度が -2 以上 -1 以下の曲
+・SRCH(hot,1↑) ⇒ アツさが1以上の曲
+・SRCH(hot,-2〜-1) ⇒ アツさが -2 以上 -1 以下の曲
 ・SRCH(count,0) ⇒ まだ一度も再生されていない曲
 ・SRCH(count,<3) ⇒ 再生回数が3回未満(playCount が6未満)の曲
 
@@ -793,17 +796,17 @@
 ・全曲() ⇒ ALL() と同じ(別名)
 
 12.8 上位N曲・ランダム・個数
-・BIGGEST(aff,30%,ALL()) ⇒ 好感度の高い上位3割の曲
+・BIGGEST(hot,30%,ALL()) ⇒ アツさの高い上位3割の曲
 ・SMALLEST(count,100,ALL()) ⇒ 再生回数が少ない100曲
 ・SMALLEST(chk,50,ALL()) ⇒ 確認が古い50曲(未確認の 0 が先頭)
 ・SMALLEST?(sn,30,ALL()) ⇒ 曲度が未評価の曲を優先して30曲(NULL が最初)
-・BIGGEST(aff,10,SRCH(t,300↓)) ⇒ 300秒以下の曲の中で、好感度が上位の10曲
-・AND(SRCH(t,300↓),BIGGEST(aff,10,ALL())) ⇒ 全曲の好感度上位10曲のうち、300秒以下の曲(10曲より少ないことがある)
+・BIGGEST(hot,10,SRCH(t,300↓)) ⇒ 300秒以下の曲の中で、アツさが上位の10曲
+・AND(SRCH(t,300↓),BIGGEST(hot,10,ALL())) ⇒ 全曲のアツさ上位10曲のうち、300秒以下の曲(10曲より少ないことがある)
 ・RAND(20,SRCH(t,<200)) ⇒ 200秒未満の曲からランダムに20曲
 ・RAND(10%,ALL()) ⇒ 全曲のランダムな1割
 ・RAND(LEN(SRCH(cover,1)),SRCH(cover,0)) ⇒ カバー曲と同じ曲数を、カバー以外からランダムに選ぶ
-・BIGGEST(aff,-5,ALL()) ⇒ 0曲(N が 0 以下)
-・BIGGEST(aff,500%,ALL()) ⇒ 全曲(100% 以上)
+・BIGGEST(hot,-5,ALL()) ⇒ 0曲(N が 0 以下)
+・BIGGEST(hot,500%,ALL()) ⇒ 全曲(100% 以上)
 ・SRCH(count,LEN(SRCH(cover,1))↑) ⇒ 再生回数が「カバー曲の曲数」以上の曲(LEN の結果に ↑ を付ける例)
 
 12.9 空欄・空集合・存在しないID・ランダムな条件
@@ -879,7 +882,7 @@
 ・count は playCount の半分(小数)。
 ・chk は NULL ではなく 0=未確認。日付で書ける。
 ・作曲度は、役割名との対応表から引く(旧メモの「作曲度」は今の追加の引数と対応表に置き換わった)。
-・追加した項目: cover dpcp aff bpm 系6項目 chk lyrics role rel
+・追加した項目: cover dpcp aff(現 hot)bpm 系6項目 chk lyrics role rel
 ・追加した関数: SUB RAND LEN EXACT STARTS ENDS HAS
 ・範囲に 超・未満・区間・{...}(どれか)を追加。数値を返す LEN の結果にも範囲の記号が使える。
 ・割合(%)の N、N の規則(0以下は空、100%以上は全部)を追加。

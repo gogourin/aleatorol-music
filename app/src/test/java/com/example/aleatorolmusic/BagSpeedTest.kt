@@ -85,7 +85,7 @@ class BagSpeedTest {
             "SRCH(cpid,ALL())",
             "NOT(SRCH(memo,\"\"))",
             "SRCH(bpm,120〜180)",
-            "BIGGEST(aff,30%,ALL())",
+            "BIGGEST(hot,30%,ALL())",
             "RAND(100,SRCH(t,<200))",
             "OR(AND[SRCH(t,320↓),SRCH(sn,1↑?)],AND[SRCH(t,30↓),NOT(SRCH(memo,'nsfw'))],SRCH(cpnm,'artist5',2↑))",
             "SRCH(lyrics,'sakura')"

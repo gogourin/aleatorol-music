@@ -778,6 +778,18 @@ private fun NormalModeContent(topPad: Dp, bottomPad: Dp, nowTitle: String?, main
             Modifier.padding(top = 8.dp),
             compact = true
         )
+        // デバッグ用(原因が分かったら消す): 上げる曲と普通の曲を交互に流す(PlaybackDebugLog.kt の DebugAlternate)。
+        // 切り替えたあと、次に選ばれる曲から効く
+        val alternate by DebugAlternate.enabled.collectAsState()
+        AppButton(
+            if (alternate) "交互モード: オン(押すとオフ)" else "交互モード: オフ(押すとオン)",
+            {
+                DebugAlternate.enabled.value = !alternate
+                PlaybackDebugLog.add("交互モードを ${if (!alternate) "オン" else "オフ"} にした")
+            },
+            Modifier.padding(top = 8.dp),
+            compact = true
+        )
         // TODO: 通常モードの残り(バッグA・B、排出率など。前提書 N1)
     }
 }

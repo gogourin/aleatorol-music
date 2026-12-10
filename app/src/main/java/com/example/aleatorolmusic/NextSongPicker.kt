@@ -21,7 +21,8 @@ object NextSongPicker {
     // DBを読むので、IOスレッドで呼ぶこと
     suspend fun pick(context: Context): MediaItem? {
         val dirs = loadStorageDirs(context) ?: return null   // 保存場所が未設定なら、ファイルの場所が分からない
-        val song = AppDatabase.get(context).songDao().pickRandomPlayable() ?: return null
+        val dao = AppDatabase.get(context).songDao()
+        val song = (if (DebugAlternate.enabled.value) pickAlternate(dao) else dao.pickRandomPlayable()) ?: return null
         val file = dirs.fromRelativePath(song.filePath)
         return MediaItem.Builder()
             .setMediaId(song.id.toString())   // 楽曲ID(画面側は、これで「いまの曲」を知る)
@@ -38,4 +39,20 @@ object NextSongPicker {
             )
             .build()
     }
+
+    // デバッグ用(無音の件。原因が分かったら消す): 上げる曲と普通の曲を交互に選ぶ。
+    // ランダムに 60 曲引いて、その中から「次に欲しい種類」の最初の1曲。無ければ、種類は気にせず最初の1曲
+    private suspend fun pickAlternate(dao: SongDao): PlayPickLevel? {
+        val candidates = dao.pickRandomPlayableMany(ALTERNATE_CANDIDATES)
+        if (candidates.isEmpty()) return null
+        val wantBoost = DebugAlternate.nextBoost
+        val hit = candidates.firstOrNull {
+            (playbackGainDb(it.loudnessLufs, it.trackPeak, it.volumeChoice) > 0.0) == wantBoost
+        }
+        if (hit != null) DebugAlternate.nextBoost = !wantBoost
+        PlaybackDebugLog.add("交互モード: ${if (wantBoost) "上げる曲" else "普通の曲"}を選ぶ → ${if (hit != null) "曲${hit.id}" else "見つからず、種類を気にせず選ぶ"}")
+        return hit ?: candidates.first()
+    }
 }
+
+private const val ALTERNATE_CANDIDATES = 60

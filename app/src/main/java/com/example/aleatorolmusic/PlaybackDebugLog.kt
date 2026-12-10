@@ -15,11 +15,22 @@ package com.example.aleatorolmusic
 */
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/**
+ * デバッグ用(無音の件。原因が分かったら消す): 「上げる曲と普通の曲を交互に流す」のオン・オフ。
+ * 無音は「上げる曲 → 普通の曲」の切り替わりで起きるので、その切り替わりを増やして、起きやすくする。
+ * 初期値はオフ。アプリを終えるとオフに戻る(どこにも保存しない)。通常モードのボタンで切り替える
+ */
+object DebugAlternate {
+    val enabled = MutableStateFlow(false)
+    @Volatile var nextBoost = true   // 次に選ぶのが上げる曲か
+}
 
 object PlaybackDebugLog {
     private const val MAX_LINES = 600
@@ -31,8 +42,9 @@ object PlaybackDebugLog {
 
     /** 1行書く(どのスレッドからでもよい) */
     fun add(text: String) {
-        val line = timeFormat.format(Date()) + " " + text
         synchronized(lines) {
+            // 日時の書式は複数のスレッドから同時に使えないので、鍵の中で使う
+            val line = timeFormat.format(Date()) + " " + text
             lines.addLast(line)
             while (lines.size > MAX_LINES) lines.removeFirst()
         }

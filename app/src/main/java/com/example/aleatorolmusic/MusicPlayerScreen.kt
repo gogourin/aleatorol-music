@@ -40,6 +40,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropUp
@@ -754,6 +756,27 @@ private fun NormalModeContent(topPad: Dp, bottomPad: Dp, nowTitle: String?, main
             color = AppColors.DarkWhite,
             fontSize = 13.sp,
             modifier = Modifier.padding(top = 4.dp)
+        )
+        // デバッグ用(原因が分かったら消す): 無音になったときに押す。直前の再生の出来事を 出力/再生記録_日時.txt に書き出す
+        // (PlaybackDebugLog.kt。docs/再生仕様.txt 第9節「無音になる件」)
+        val context = LocalContext.current
+        val scope = rememberCoroutineScope()
+        AppButton(
+            "無音の記録を保存",
+            {
+                scope.launch {
+                    val file = try {
+                        PlaybackDebugLog.save(context)
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "保存できませんでした: ${e.message}", Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    val msg = if (file == null) "保存場所が未設定です" else "出力/${file.name} に保存しました"
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            },
+            Modifier.padding(top = 8.dp),
+            compact = true
         )
         // TODO: 通常モードの残り(バッグA・B、排出率など。前提書 N1)
     }

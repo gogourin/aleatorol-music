@@ -25,6 +25,13 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
   下げる → player.volume(0〜1)。上げる → player.volume は 1 にして、LoudnessEnhancer(Android の音の効果)で上げる。
   上げる量は、その曲の余裕(ピークを上限まで上げられる量)まで。上げない曲では LoudnessEnhancer を外す
   (音の効果が付いていると、将来オーディオオフロードを使えなくなるため)。
+オーディオオフロード(docs/再生仕様.txt 第9節。開発者の決定 2026-12-10: 案A):
+・音を作る処理を、端末の省電力な専用部品に任せる(CPU が休める)。基本はいつも頼む。
+・ただし音量を上げる曲(LoudnessEnhancer を使う曲)では切る(オフロード中は音の効果がかけられないため)。
+  切り替えると音を出す部品が作り直されるので、切り替わる曲の頭に短い途切れが出ることがある(開発者は了承済み)。
+・曲と曲のつなぎ目なし(ギャップレス)は条件にしない(条件にすると、端末によってはオフロード自体が使われなくなる。
+  ランダム再生なので、曲間に一瞬の間があってよい)。
+・実際にオフロードで流れているかは OffloadStatus.kt に入れ、通常モードのデバッグ表示に出す。
 再生履歴とアツさ(docs/アツさ仕様.txt。書き込みは PlayLog.kt の PlayLogRecorder):
 ・曲が始まったら履歴に行を足し(未決)、終わり方が決まったら閉じてアツさに反映する(PlaySession)。
   完走 = 自動で次の曲へ進んだ・最後まで流れきった / スキップ = 次の曲へ飛ばした(そのときの位置が c)/
@@ -55,6 +62,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -108,6 +116,9 @@ class PlaybackService : MediaSessionService() {
     // 音量を上げるときだけ使う、Android の音の効果。上げない曲では外す(null)
     private var enhancer: LoudnessEnhancer? = null
 
+    // オフロードをいま頼んでいるか(null = まだ一度も決めていない)。同じ値を何度も設定しないため
+    private var offloadOn: Boolean? = null
+
     // いま流している1回分の再生(履歴の行と対応)。終わり方が決まったら閉じて null にする
     private var playing: PlaySession? = null
 
@@ -138,6 +149,16 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)   // イヤホンが抜けたら一時停止
             .build()
         player.addListener(PlayerEvents(player))
+        // 実際にオフロードで流れているか・CPU を休ませているかを、デバッグ表示用に受け取る
+        player.addAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
+            override fun onOffloadedPlaybackStateChanged(offloadedPlayback: Boolean) {
+                OffloadStatus.setActive(offloadedPlayback)
+            }
+            override fun onSleepingForOffloadChanged(sleepingForOffload: Boolean) {
+                OffloadStatus.setSleeping(sleepingForOffload)
+            }
+        })
+        setOffload(player, true)   // 基本はオフロードを頼む
         session = MediaSession.Builder(this, player)
             .setCallback(SessionCallback())
             .build()
@@ -157,6 +178,7 @@ class PlaybackService : MediaSessionService() {
         scope.cancel()
         SongMemoryCache.clear()
         releaseEnhancer()
+        OffloadStatus.reset()
         session?.run {
             player.release()
             release()
@@ -189,9 +211,11 @@ class PlaybackService : MediaSessionService() {
         val gainDb = item.mediaMetadata.extras?.getDouble(EXTRA_GAIN_DB, 0.0) ?: 0.0
         if (gainDb <= 0.0) {
             releaseEnhancer()
+            setOffload(player, true)          // 下げる(または そのまま)の曲は、オフロードで流す
             player.volume = volumeOfGain(gainDb)
             return
         }
+        setOffload(player, false)             // 上げる曲は、オフロードを切ってから音の効果をかける
         player.volume = 1f
         val sessionId = (player as? ExoPlayer)?.audioSessionId ?: return
         try {
@@ -202,6 +226,24 @@ class PlaybackService : MediaSessionService() {
             // 端末が音の効果に対応していない → 上げずに流す
             releaseEnhancer()
         }
+    }
+
+    // オフロードを頼む / 切る。値が変わるときだけ、再生の部品の設定(TrackSelectionParameters)を書き換える。
+    // 書き換えると音を出す部品が作り直されるので、短い途切れが出ることがある
+    @OptIn(UnstableApi::class)
+    private fun setOffload(player: Player, on: Boolean) {
+        if (offloadOn == on) return
+        offloadOn = on
+        val mode = if (on) TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                   else TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+        val prefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+            .setAudioOffloadMode(mode)
+            .setIsGaplessSupportRequired(false)   // つなぎ目なしは条件にしない
+            .build()
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .setAudioOffloadPreferences(prefs)
+            .build()
+        OffloadStatus.setRequested(on)
     }
 
     private fun releaseEnhancer() {

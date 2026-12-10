@@ -747,6 +747,14 @@ private fun NormalModeContent(topPad: Dp, bottomPad: Dp, nowTitle: String?, main
                 modifier = Modifier.padding(top = 4.dp)
             )
         }
+        // デバッグ用(いずれ消す): オーディオオフロードの状態(OffloadStatus.kt。電池の比較のときに見る)
+        val offload by OffloadStatus.state.collectAsState()
+        Text(
+            offload.debugText(),
+            color = AppColors.DarkWhite,
+            fontSize = 13.sp,
+            modifier = Modifier.padding(top = 4.dp)
+        )
         // TODO: 通常モードの残り(バッグA・B、排出率など。前提書 N1)
     }
 }

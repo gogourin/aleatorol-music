@@ -196,3 +196,5 @@
 ・MainActivity.kt: デバッグ用メニューの「取り込み」タブを外した。
 ・Importer.kt / ImportCheckScreen.kt: 削除(I-6)。
   ※第7節の「作者の確認」「統合候補の表示」は、ImportCheckScreen 以外から使われていなかったので一緒に消した。
+
+・音量: 登録した曲は、登録のあと裏で自動で音量を測る(AutoLoudness.kt。docs/音量仕様.txt 第3節。2026-12-10 から)。

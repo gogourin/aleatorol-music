@@ -204,7 +204,11 @@ fun RegisterScreen(
                     refreshTick += 1
                 },
                 contentPadding = contentPadding,
-                onSaved = { message = "登録しました" },
+                // 【調査用】登録にかかった時間も出す(Registrar.kt の RegisterTiming)
+                onSaved = {
+                    message = "登録しました" +
+                        (RegisterTiming.lastText?.let { "\n\n【登録にかかった時間】\n$it" } ?: "")
+                },
                 backEnabled = active,
                 register = req
             )

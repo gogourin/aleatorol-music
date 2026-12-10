@@ -8,6 +8,10 @@ package com.example.aleatorolmusic
     置き場/
       曲/      … 登録済みの曲の実体。ファイラーアプリで aleatorolmusic を開いたときに、
                  置き場の中身(数千ファイル)を数えさせて重くならないよう、1段下げている
+      作業場(ファイルを入れないで)/
+               … 登録のときの書き直し・変換の途中のファイル(.tmp-)を置く。ふだんは空。
+                 曲/ の中で作業すると、SDカードでは曲が多いほど書き込みがとても遅くなったため(2026-12-10)。
+                 同じ記憶装置の中なので、できあがったら 曲/ へ名前の付け替えだけで移せる
     出力/      … 削除した曲の音声やDBのバックアップなど、アプリが外へ出すもの
 
 DB の song.filePath には、ルートからの相対パス(例: 置き場/曲/12.曲名.m4a)を入れる予定。
@@ -26,6 +30,7 @@ const val STORAGE_ROOT_NAME = "aleatorolmusic"   // 「この中に作る」を�
 const val DIR_INPUT = "入力"
 const val DIR_LIBRARY = "置き場"
 const val DIR_LIBRARY_SONGS = "曲"
+const val DIR_LIBRARY_WORK = "作業場(ファイルを入れないで)"
 const val DIR_OUTPUT = "出力"
 
 // 取り込める音声の拡張子(小文字)。wav と flac は、登録のときに m4a へ変換する(段階3で作る)
@@ -39,6 +44,7 @@ class StorageDirs(val root: File) {
     val input = File(root, DIR_INPUT)
     val library = File(root, DIR_LIBRARY)
     val librarySongs = File(library, DIR_LIBRARY_SONGS)
+    val libraryWork = File(library, DIR_LIBRARY_WORK)   // 登録の作業用(ふだんは空)
     val output = File(root, DIR_OUTPUT)
 
     // file が dir の中(dir 自身も含む)にあるか。.. やリンクを解決した本当の場所で比べる
@@ -60,10 +66,10 @@ class StorageDirs(val root: File) {
     // 相対パス → ファイル
     fun fromRelativePath(relative: String): File = File(root, relative)
 
-    // 入力・置き場/曲・出力を(無ければ)作る。成功なら null、失敗なら理由の文
+    // 入力・置き場/曲・置き場/作業場・出力を(無ければ)作る。成功なら null、失敗なら理由の文
     fun ensureFolders(): String? {
         try {
-            for (d in listOf(input, librarySongs, output)) {
+            for (d in listOf(input, librarySongs, libraryWork, output)) {
                 if (!d.isDirectory && !d.mkdirs() && !d.isDirectory) {
                     return "フォルダを作れません: ${d.absolutePath}"
                 }

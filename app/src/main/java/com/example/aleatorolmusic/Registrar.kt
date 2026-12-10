@@ -4,10 +4,10 @@ package com.example.aleatorolmusic
 
 【登録の流れ】(registerSong)  ← 修正画面の「保存」から呼ばれる
   0. 画面を開いたとき(buildRegisterRequest): ファイル名とタグから、入力欄の初期値を作る。ファイルは触らない
-  1. 保存を押したら、まず重い作業(タグの剥ぎ取り)を済ませる。結果は置き場の「.tmp-…」に書く(DBはまだ触らない)
+  1. 保存を押したら、まず重い作業(タグの剥ぎ取り)を済ませる。結果は 置き場/作業場(ファイルを入れないで)/ の「.tmp-…」に書く(DBはまだ触らない)
   2. 1回のトランザクションの中で:
        曲を追加(IDが決まる) → 作者・コンテンツ・歌詞などを保存 → ファイル名を作る →
-       tmp を本来の名前に変える(または、剥ぎ取り不要ならそのまま移す) → 入力の元ファイルを消す →
+       tmp を 曲/ へ移して本来の名前にする(または、剥ぎ取り不要ならそのまま移す) → 入力の元ファイルを消す →
        filePath と長さを書く
      途中で失敗したらDBは巻き戻る。ファイルも、できるだけ入力フォルダに戻す
   3. 保存の前に落ちたら、DBにも置き場にも何も残らない(入力フォルダのファイルはそのまま)
@@ -146,8 +146,10 @@ suspend fun registerSong(
         val finalExt = kind.ext
         timer.lap("中身の判定")
 
-        // ① 重い作業(変換・タグの剥ぎ取り)は、DBを止めないよう、トランザクションの外で先に済ませる
-        val tmp = File(dirs.librarySongs, ".tmp-${System.nanoTime()}")
+        // ① 重い作業(変換・タグの剥ぎ取り)は、DBを止めないよう、トランザクションの外で先に済ませる。
+        // 途中のファイルは、曲/ ではなく、ふだん空の 作業場/ に作る(StorageConfig.kt)。
+        // 曲がたくさん入ったフォルダの中で細切れに書くと、SDカードではとても遅かったため(2026-12-10 の実測)
+        val tmp = File(dirs.libraryWork, ".tmp-${System.nanoTime()}")
         val rewritten: Boolean = try {
             if (convert) {
                 transcodeToM4a(src, tmp, req.aacBitrateKbps)
@@ -211,7 +213,9 @@ suspend fun registerSong(
                 val target = File(dirs.librarySongs, availableName(dirs.librarySongs, stem, dotExt))
 
                 if (rewritten) {
-                    if (!tmp.renameTo(target)) throw IOException("置き場へ移せませんでした")
+                    // 作業場 → 曲/。同じ記憶装置なので、ふつうは名前の付け替えだけで済む
+                    // (できなければ moveFileTo がコピーに切り替える)
+                    moveFileTo(tmp, target)
                     dest = target
                     if (!src.delete()) throw IOException("入力フォルダの元のファイルを消せませんでした")
                     srcGone = true
@@ -292,7 +296,7 @@ private class RegisterTimer {
 private fun mb(bytes: Long): String = String.format(java.util.Locale.ROOT, "%.2fMB", bytes / 1_048_576.0)
 
 // ---------- DBにない曲の吐き出し(手動) ----------
-// 置き場の中の、DBにない曲(孤児)と、中途半端なファイル(.tmp-)
+// 置き場の中の、DBにない曲(孤児)と、中途半端なファイル(.tmp-。作業場と、以前の版で作った 曲/ の中のもの)
 class OrphanScan(val orphans: List<File>, val temps: List<File>)
 
 // 数えるだけ(何も動かさない)。確認ダイアログに数を出すのに使う。IOスレッドで呼ぶこと
@@ -311,6 +315,10 @@ private suspend fun scanOrphansUnlocked(db: AppDatabase, dirs: StorageDirs): Orp
         }
         val relative = dirs.toRelativePath(f) ?: continue
         if (relative !in known) orphans += f
+    }
+    // 作業場: .tmp- だけを後始末の対象にする(ユーザーが間違えて入れたファイルは触らない)
+    dirs.libraryWork.listFiles()?.forEach { f ->
+        if (f.isFile && f.name.startsWith(".tmp-")) temps += f
     }
     return OrphanScan(orphans, temps)
 }

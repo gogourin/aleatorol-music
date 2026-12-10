@@ -151,7 +151,7 @@ class PlaybackService : MediaSessionService() {
         player.addListener(PlayerEvents(player))
         // 実際にオフロードで流れているか・CPU を休ませているかを、デバッグ表示用に受け取る
         player.addAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
-            override fun onOffloadedPlaybackStateChanged(offloadedPlayback: Boolean) {
+            override fun onOffloadedPlayback(offloadedPlayback: Boolean) {
                 OffloadStatus.setActive(offloadedPlayback)
             }
             override fun onSleepingForOffloadChanged(sleepingForOffload: Boolean) {

@@ -31,7 +31,7 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
   切り替えると音を出す部品が作り直されるので、切り替わる曲の頭に短い途切れが出ることがある(開発者は了承済み)。
 ・曲と曲のつなぎ目なし(ギャップレス)は条件にしない(条件にすると、端末によってはオフロード自体が使われなくなる。
   ランダム再生なので、曲間に一瞬の間があってよい)。
-・実際にオフロードで流れているかは OffloadStatus.kt に入れ、通常モードのデバッグ表示に出す。
+・実際にオフロードで流れているか(音の出口の作られ方)、曲の形式、端末の答えを OffloadStatus.kt に入れ、通常モードのデバッグ表示に出す。
 再生履歴とアツさ(docs/アツさ仕様.txt。書き込みは PlayLog.kt の PlayLogRecorder):
 ・曲が始まったら履歴に行を足し(未決)、終わり方が決まったら閉じてアツさに反映する(PlaySession)。
   完走 = 自動で次の曲へ進んだ・最後まで流れきった / スキップ = 次の曲へ飛ばした(そのときの位置が c)/
@@ -64,6 +64,10 @@ import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.Format
+import androidx.media3.exoplayer.DecoderReuseEvaluation
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionCommand
@@ -149,13 +153,27 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)   // イヤホンが抜けたら一時停止
             .build()
         player.addListener(PlayerEvents(player))
-        // 実際にオフロードで流れているか・CPU を休ませているかを、デバッグ表示用に受け取る
+        // デバッグ表示用(OffloadStatus.kt): CPU を休ませているか
         player.addAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
-            override fun onOffloadedPlayback(offloadedPlayback: Boolean) {
-                OffloadStatus.setActive(offloadedPlayback)
-            }
             override fun onSleepingForOffloadChanged(sleepingForOffload: Boolean) {
                 OffloadStatus.setSleeping(sleepingForOffload)
+            }
+        })
+        // デバッグ表示用: 音の出口が実際にオフロードで作られたか・曲の形式・端末の答え
+        player.addAnalyticsListener(object : AnalyticsListener {
+            override fun onAudioTrackInitialized(
+                eventTime: AnalyticsListener.EventTime,
+                audioTrackConfig: AudioSink.AudioTrackConfig
+            ) {
+                OffloadStatus.setTrack(audioTrackConfig.offload, audioTrackConfig.encoding, audioTrackConfig.sampleRate)
+            }
+            override fun onAudioInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?
+            ) {
+                OffloadStatus.setFormat("${format.sampleMimeType} ${format.codecs ?: ""} ${format.sampleRate}Hz")
+                OffloadStatus.setDevice(askDeviceOffload())   // 曲が変わるたびに、いまの出力先でたずね直す
             }
         })
         setOffload(player, true)   // 基本はオフロードを頼む

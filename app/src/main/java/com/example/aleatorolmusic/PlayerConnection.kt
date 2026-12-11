@@ -3,7 +3,7 @@ package com.example.aleatorolmusic
 画面側の、再生の窓口(docs/再生仕様.txt 第4節)。
 ・Media3 の MediaController で、再生の本体(PlaybackService.kt)につなぐ
 ・「曲があるか」「再生中か(再生するつもりか)」「いまの曲のID」を、Compose の状態として画面に渡す
-・ボタンが押されたら、本体に「新しく始める / 一時停止 / 再開 / 次へ / やめる」を頼む
+・ボタンが押されたら、本体に「新しく始める / 一時停止 / 再開 / 次へ / やめる / この1曲を流す(検索モード)」を頼む
 
 画面は、この状態を見て表示を変えるだけ。本当の再生状態は本体が持っている
 (画面を閉じても、本体は鳴り続ける。画面を開き直したら、つなぎ直して状態を読み直す)。
@@ -119,17 +119,32 @@ class PlayerConnection(private val context: Context) {
         controller?.play()
     }
 
-    // スキップ: 次の1曲へ(本体が、いつも次の1曲を用意している)
+    // スキップ: 次の1曲へ(本体が、いつも次の1曲を用意している)。
+    // 検索からの単曲で次が無いときは、本体が止める(PlaybackService.kt の skip)
     fun skip() {
-        controller?.seekToNextMediaItem()
+        controller?.sendCustomCommand(SessionCommand(PLAYBACK_CMD_SKIP, Bundle.EMPTY), Bundle.EMPTY)
     }
 
-    // 再生破棄: 再生をやめて、停止の状態に戻す(通知も消える)
+    // 再生破棄: 再生をやめて、停止の状態に戻す(通知も消える)。
+    // 検索からの単曲を流している間は、止めていたシャッフルの曲だけを捨てる(本体の discard)
     fun discard() {
-        controller?.let {
-            it.stop()
-            it.clearMediaItems()
-        }
+        controller?.sendCustomCommand(SessionCommand(PLAYBACK_CMD_DISCARD, Bundle.EMPTY), Bundle.EMPTY)
+    }
+
+    // 検索モードの単曲再生: この1曲を流す(PlaybackService.kt の playSingle)。
+    // 流せなかった(曲が無い・ファイルの場所が分からない)ら onFail を呼ぶ
+    fun playSong(songId: Long, onFail: () -> Unit) {
+        val c = controller ?: return
+        val args = Bundle().apply { putLong(PLAYBACK_ARG_SONG_ID, songId) }
+        val result = c.sendCustomCommand(SessionCommand(PLAYBACK_CMD_PLAY_SONG, Bundle.EMPTY), args)
+        result.addListener({
+            val started = try {
+                result.get().extras.getBoolean(PLAYBACK_RESULT_STARTED, false)
+            } catch (e: Exception) {
+                false
+            }
+            if (!started) onFail()
+        }, ContextCompat.getMainExecutor(context))
     }
 }
 

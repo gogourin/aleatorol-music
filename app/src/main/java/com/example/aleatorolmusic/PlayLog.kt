@@ -7,6 +7,8 @@ package com.example.aleatorolmusic
  ① 曲が始まった   → 行を足す(result = NULL = 未決)。アツさには触らない。playCount を +1
  ② スキップ・完走 → 1つのトランザクションで「いまの DB のアツさを読む → b を当てて書く → 行を閉じる(result を入れる)」
  ③ 行方不明       → ②と同じやり方で、b = HOT_B_START_ONLY を当てて閉じる。
+ ※ シャッフル以外の経路(route = OTHER。検索からの単曲再生)は、最後まで再生したときだけ b = HOT_B_OTHER_COMPLETE。
+    スキップ・行方不明では、アツさを変えずに閉じる(2026-12-11 から)。
                      アプリが落ちて閉じられなかった行は、次にアプリのプロセスが再生を始めるとき(recoverPendingOnce)に閉じる。
 アツさを「書く」と行を「閉じる」を必ず同じトランザクションで行うので、どの瞬間に落ちても、
 「反映済みで閉じている」か「未反映で開いている」のどちらかになる(二重に足すこと・抜けることがない)。
@@ -32,7 +34,7 @@ import java.util.concurrent.Executors
 /** 再生の経路(play_log.route) */
 object PlayRoute {
     const val SHUFFLE = 0   // シャッフル再生(画面下の常駐部)
-    const val OTHER = 1     // それ以外(検索からの試聴など。今はまだ無い)
+    const val OTHER = 1     // それ以外(検索モードからの単曲再生。SearchScreen.kt → PlaybackService.kt)
 }
 
 /** 再生の結果(play_log.result)。NULL = 未決(再生中、または落ちて閉じられていない) */
@@ -40,7 +42,7 @@ object PlayResult {
     const val LOST = 0          // 行方不明(シャッフル再生の破棄・冒頭への巻き戻し・アプリが落ちた)
     const val SKIP = 1          // スキップ
     const val COMPLETE = 2      // 完走
-    const val START_ONLY = 3    // シャッフル以外の再生(開始ボーナスだけ)
+    const val START_ONLY = 3    // シャッフル以外の再生(開始ボーナスだけ)。2026-12-11 からは使わない(古い行に残るだけ)
     const val ERROR = 4         // 再生できなかった(アツさは変えない)
 }
 
@@ -140,14 +142,13 @@ object PlayLogRecorder {
 
     /**
      * 再生の始まりを記録して、行の id を返す(writer の中で呼ぶ)。
-     * シャッフル以外の経路は、その場で開始ボーナスを当てて閉じる
+     * どの経路も、終わり方が決まるまで開いておく(2026-12-11 から。以前はシャッフル以外はその場で閉じていた)
      */
     suspend fun start(db: AppDatabase, songId: Long, route: Int, nowMillis: Long): Long =
         db.withTransaction {
             val dao = db.playLogDao()
             val id = dao.insert(PlayLog(songId = songId, startedAt = nowMillis, route = route))
             dao.addPlayCount(songId)   // 再生開始で +1(完走でもう +1。count はその半分。検索言語仕様 count)
-            if (route != PlayRoute.SHUFFLE) finish(db, id, PlayResult.START_ONLY, null, null)
             id
         }
 
@@ -162,11 +163,17 @@ object PlayLogRecorder {
             val log = dao.get(logId) ?: return@withTransaction
             if (log.result != null) return@withTransaction
             val t = durationSec ?: dao.songDurationSec(log.songId)?.toDouble()
-            val b = when (result) {
-                PlayResult.COMPLETE -> HOT_B_COMPLETE
-                PlayResult.SKIP -> if (t != null && t > 0.0) hotBOfSkip(positionSec ?: 0.0, t) else null
-                PlayResult.LOST, PlayResult.START_ONLY -> HOT_B_START_ONLY
-                else -> null   // ERROR: アツさは変えない
+            val b = if (log.route == PlayRoute.SHUFFLE) {
+                when (result) {
+                    PlayResult.COMPLETE -> HOT_B_COMPLETE
+                    PlayResult.SKIP -> if (t != null && t > 0.0) hotBOfSkip(positionSec ?: 0.0, t) else null
+                    PlayResult.LOST, PlayResult.START_ONLY -> HOT_B_START_ONLY
+                    else -> null   // ERROR: アツさは変えない
+                }
+            } else {
+                // シャッフル以外(検索からの単曲再生): 最後まで再生したときだけ上げる。
+                // 始めた・途中でやめた(スキップ)・行方不明・エラーでは変えない(開発者の決定 2026-12-11)
+                if (result == PlayResult.COMPLETE) HOT_B_OTHER_COMPLETE else null
             }
             val a = dao.hotOf(log.songId)
             if (b != null && a != null && t != null) dao.setHot(log.songId, nextHot(a, b, t))

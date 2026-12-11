@@ -1,0 +1,538 @@
+package com.example.aleatorolmusic
+/*
+検索モードの画面(前提書 Q1。docs/検索モード仕様.txt)。MusicPlayerScreen.kt の SearchModeContent から呼ぶ。
+
+上の段: 〔検索の種類の切り替え〕〔入力欄〕〔🔍〕〔並べ順〕
+  検索の種類(左のボタンを押すたびに 普通 → コンテンツ → 作者 → 普通…):
+    普通(♪)       … 曲名・別名・表示作者・作者・コンテンツで探す(TextSearch.kt)+ 再生バッグ語として読めたら、その曲も足す
+    コンテンツ(📁) … まだ作っていない(searchByContent)
+    作者(人)       … まだ作っていない(searchByAuthor)
+  並べ順 … 再生バッグ語で足した曲だけに使う(普通の検索で当たった曲は、決まった優先順位で並ぶ)
+
+普通の検索の流れ(🔍 またはキーボードの検索キー):
+  1. 普通の検索で当たった曲を、優先順位どおりに並べて、すぐ出す(1ページ10曲)
+  2. ページ数に「計算中…」と出しながら、入力を再生バッグ語として読んでみる
+     読めなければ(構文エラーなど)黙って飛ばす。読めたら評価して、1 に無い曲を並べ順どおりに後ろへ足す
+  3. 「計算中…」を消して、ページ数を出す
+
+一覧の1行(カード): 左の鉛筆 = 修正画面 / 右の ▶ = この曲を流す(流れている曲なら ⏸ = 一時停止)/
+                    カード = 楽曲情報表示画面(まだ作っていない)
+状態は、この関数が全部持つ(他のモードへ移っても、組み立てたまま残るので、検索結果は消えない)。
+*/
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** 1ページの曲数 */
+private const val SEARCH_PAGE_SIZE = 10
+
+/** 並べ順を覚えておく場所(SharedPreferences) */
+private const val SEARCH_PREFS = "aleatorol_search"
+private const val KEY_SORT = "sortKey"
+private const val KEY_ASC = "sortAscending"
+
+/** 検索の種類(左のボタン)。押すたびに、この順に変わる */
+private enum class SearchKind(val icon: ImageVector, val label: String) {
+    NORMAL(Icons.Default.MusicNote, "普通の検索"),
+    CONTENT(Icons.Default.Folder, "コンテンツから探す"),
+    AUTHOR(Icons.Default.Person, "作者検索");
+
+    fun next(): SearchKind = values()[(ordinal + 1) % values().size]
+}
+
+/** 一覧の1行分。普通の検索で当たった曲か、再生バッグ語で足した曲 */
+private sealed class SearchRow(val songId: Long) {
+    class Hit(val hit: TextHit) : SearchRow(hit.songId)
+    class Bag(val song: BagSong) : SearchRow(song.id)
+}
+
+// ---------- まだ作っていない検索(開発者の決定: コンテンツは後で、作者は先延ばし) ----------
+
+/** コンテンツから探す。まだ作っていない(画面に出す文を返す) */
+private fun searchByContent(x: String): String = "コンテンツから探す機能は、まだ作っていません"
+
+/** 作者検索。まだ作っていない(画面に出す文を返す) */
+private fun searchByAuthor(x: String): String = "作者検索は、まだ作っていません"
+
+// ---------- 並べ順の保存 ----------
+
+private fun loadSort(context: Context): Pair<SearchSortKey, Boolean> {
+    val p = context.getSharedPreferences(SEARCH_PREFS, Context.MODE_PRIVATE)
+    val key = SearchSortKey.values().firstOrNull { it.name == p.getString(KEY_SORT, null) } ?: SearchSortKey.ID
+    return key to p.getBoolean(KEY_ASC, true)
+}
+
+private fun saveSort(context: Context, key: SearchSortKey, ascending: Boolean) {
+    context.getSharedPreferences(SEARCH_PREFS, Context.MODE_PRIVATE).edit()
+        .putString(KEY_SORT, key.name)
+        .putBoolean(KEY_ASC, ascending)
+        .apply()
+}
+
+@Composable
+fun SearchScreen(
+    contentPadding: PaddingValues,
+    player: PlayerConnection,
+    active: Boolean
+) {
+    val context = LocalContext.current
+    val db = remember { AppDatabase.get(context) }
+    val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+
+    // ---------- 状態 ----------
+    var kind by remember { mutableStateOf(SearchKind.NORMAL) }
+    var query by remember { mutableStateOf("") }                         // 入力欄
+    var searchedText by remember { mutableStateOf<String?>(null) }       // 最後に検索した語(まだなら null)
+    var textHits by remember { mutableStateOf<List<TextHit>>(emptyList()) }
+    var bagSongs by remember { mutableStateOf<List<BagSong>>(emptyList()) }   // 再生バッグ語で足した曲(並べ替え前)
+    var bagSorted by remember { mutableStateOf<List<BagSong>>(emptyList()) }  // 並べ替えたもの
+    var computing by remember { mutableStateOf(false) }                  // 再生バッグ語を計算中
+    var pageIndex by remember { mutableStateOf(0) }
+    var message by remember { mutableStateOf<String?>(null) }
+    var editingId by remember { mutableStateOf<Long?>(null) }            // 修正画面を開いている曲
+    var savedInEdit by remember { mutableStateOf(false) }                // 修正画面で保存したか(閉じたら検索し直す)
+    var sortOpen by remember { mutableStateOf(false) }                   // 並べ順の選択を開いているか
+    val initialSort = remember { loadSort(context) }
+    var sortKey by remember { mutableStateOf(initialSort.first) }
+    var sortAsc by remember { mutableStateOf(initialSort.second) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    // 何回目の検索か。止めた古い検索が、あとから新しい検索の状態を書き換えないように見分ける
+    val runCounter = remember { intArrayOf(0) }
+    // ページを変えたら、一覧を先頭から出す
+    val listState = remember(pageIndex, searchedText) { LazyListState() }
+
+    // 一覧に出す全部(普通の検索 → 再生バッグ語の順)
+    val textIds = remember(textHits) { textHits.map { it.songId }.toHashSet() }
+    val rows: List<SearchRow> = remember(textHits, bagSorted) {
+        textHits.map { SearchRow.Hit(it) } + bagSorted.filter { it.id !in textIds }.map { SearchRow.Bag(it) }
+    }
+    val pageCount = (rows.size + SEARCH_PAGE_SIZE - 1) / SEARCH_PAGE_SIZE
+
+    /** 普通の検索をする。keepPage = 修正画面から戻ったときの検索し直し(見ていたページのまま) */
+    fun runNormal(x: String, keepPage: Boolean) {
+        job?.cancel()
+        val myRun = ++runCounter[0]
+        searchedText = x
+        message = null
+        if (!keepPage) pageIndex = 0
+        computing = true
+        job = scope.launch {
+            try {
+                // 1. 普通の検索(すぐ出す)
+                val hits = withContext(Dispatchers.IO) { textSearch(RoomBagSource(db.bagDao()), x) }
+                textHits = hits
+                bagSongs = emptyList()
+                bagSorted = emptyList()
+                // 2. 再生バッグ語として読めたら、評価して足す(読めなければ黙って飛ばす)
+                val found = withContext(Dispatchers.IO) {
+                    val plan = bagCheck(x).plan ?: return@withContext emptyList<BagSong>()
+                    BagEvaluator(RoomBagSource(db.bagDao())).evaluate(plan).songs
+                }
+                val ids = hits.map { it.songId }.toHashSet()
+                bagSongs = found.filter { it.id !in ids }
+                bagSorted = sortBagSongs(bagSongs, sortKey, sortAsc)
+                if (hits.isEmpty() && bagSongs.isEmpty()) message = "見つかりませんでした"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                message = "検索に失敗しました: ${e.message}"
+            } finally {
+                if (myRun == runCounter[0]) {   // 新しい検索が始まっていたら、何もしない
+                    computing = false
+                    val pages = (textHits.size + bagSorted.size + SEARCH_PAGE_SIZE - 1) / SEARCH_PAGE_SIZE
+                    if (pageIndex >= pages) pageIndex = maxOf(0, pages - 1)
+                }
+            }
+        }
+    }
+
+    /** 🔍 を押した */
+    fun runSearch() {
+        focusManager.clearFocus()
+        sortOpen = false
+        val x = query
+        if (x.isBlank()) return
+        when (kind) {
+            SearchKind.NORMAL -> runNormal(x, keepPage = false)
+            SearchKind.CONTENT -> message = searchByContent(x)
+            SearchKind.AUTHOR -> message = searchByAuthor(x)
+        }
+    }
+
+    /** 並べ順を変えた(再生バッグ語で足した曲だけを並べ直す。同じ値どうしは、また混ぜ直す) */
+    fun changeSort(key: SearchSortKey, ascending: Boolean) {
+        sortKey = key
+        sortAsc = ascending
+        saveSort(context, key, ascending)
+        bagSorted = sortBagSongs(bagSongs, key, ascending)
+    }
+
+    // ---------- 表示 ----------
+    val editing = editingId
+    if (editing != null) {
+        key(editing) {
+            SongEditScreen(
+                songId = editing,
+                onClose = {
+                    editingId = null
+                    // 保存したら、名前などが変わっているかもしれないので、同じ語で検索し直す(見ていたページのまま)
+                    val again = searchedText
+                    if (savedInEdit && again != null) runNormal(again, keepPage = true)
+                    savedInEdit = false
+                },
+                contentPadding = contentPadding,
+                onSaved = { savedInEdit = true },
+                backEnabled = active
+            )
+        }
+        return
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(AppColors.Black)
+            .padding(top = contentPadding.calculateTopPadding())
+    ) {
+        // ---------- 上の段: 切り替え・入力欄・🔍・並べ順 ----------
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconCircle(kind.icon, kind.label) {
+                kind = kind.next()
+                message = null
+            }
+            SearchField(
+                value = query,
+                onValueChange = { query = it },
+                onSearch = { runSearch() },
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 6.dp)
+            )
+            IconCircle(Icons.Default.Search, "検索") { runSearch() }
+            Box(Modifier.padding(start = 6.dp)) {
+                AppButton(
+                    "${sortKey.label}${if (sortKey == SearchSortKey.RANDOM) "" else if (sortAsc) "↑" else "↓"}",
+                    { sortOpen = !sortOpen },
+                    compact = true
+                )
+            }
+        }
+        Text(
+            "検索の種類: ${kind.label}(左のボタンで切り替え)",
+            color = AppColors.DarkWhite,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(horizontal = 16.dp)
+        )
+
+        // ---------- 並べ順の選択(右上のボタンで開く) ----------
+        if (sortOpen) {
+            SortPanel(
+                current = sortKey,
+                ascending = sortAsc,
+                onPick = { k -> changeSort(k, sortAsc) },
+                onToggleDirection = { changeSort(sortKey, !sortAsc) },
+                onClose = { sortOpen = false }
+            )
+        }
+
+        // ---------- ページ送り ----------
+        if (searchedText != null && (rows.isNotEmpty() || computing)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppButton("前へ", { if (pageIndex > 0) pageIndex -= 1 }, enabled = pageIndex > 0)
+                Text(
+                    "ページ ${pageIndex + 1} / ${if (computing) "計算中…" else maxOf(pageCount, 1).toString()}",
+                    color = AppColors.White,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f)
+                )
+                val hasNext = pageIndex + 1 < pageCount
+                AppButton("次へ", { if (hasNext) pageIndex += 1 }, enabled = hasNext)
+            }
+        }
+        message?.let {
+            Text(it, color = AppColors.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        }
+
+        // ---------- 一覧 ----------
+        val pageRows = rows.drop(pageIndex * SEARCH_PAGE_SIZE).take(SEARCH_PAGE_SIZE)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            // 一覧の末尾に、下の再生ボタンの分の余白をつける(曲がボタンの裏まで動ける)
+            contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding())
+        ) {
+            items(pageRows, key = { it.songId }) { row ->
+                val isCurrent = player.songId == row.songId
+                SearchSongCard(
+                    row = row,
+                    playing = isCurrent && player.playWhenReady,
+                    onEdit = { editingId = row.songId },
+                    onOpen = {
+                        Toast.makeText(context, "楽曲情報表示画面は、まだ作っていません", Toast.LENGTH_SHORT).show()
+                    },
+                    onPlayPause = {
+                        when {
+                            isCurrent && player.playWhenReady -> player.pause()
+                            isCurrent -> player.resume()
+                            else -> player.playSong(row.songId) {
+                                Toast.makeText(context, "この曲は再生できません", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+// ============================================================
+// 部品
+// ============================================================
+
+/** 丸いアイコンのボタン(検索の種類の切り替え・🔍) */
+@Composable
+private fun IconCircle(icon: ImageVector, description: String, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(percent = 50)
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(shape)
+            .background(AppColors.DarkBlue)
+            .border(2.dp, AppColors.Blue, shape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = description, tint = AppColors.White)
+    }
+}
+
+/** 検索の入力欄。キーボードの「検索」キーでも検索する */
+@Composable
+private fun SearchField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSearch: () -> Unit,
+    modifier: Modifier
+) {
+    val shape = RoundedCornerShape(4.dp)
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = TextStyle(color = AppColors.White, fontSize = 16.sp),
+        cursorBrush = SolidColor(AppColors.White),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+        keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+        modifier = modifier
+            .background(AppColors.Black, shape)
+            .border(2.dp, AppColors.DarkWhite, shape)
+            .padding(12.dp)
+    )
+}
+
+/** 並べ順の選択。項目のボタンと、向き(小さい順・大きい順)の切り替え */
+@Composable
+private fun SortPanel(
+    current: SearchSortKey,
+    ascending: Boolean,
+    onPick: (SearchSortKey) -> Unit,
+    onToggleDirection: () -> Unit,
+    onClose: () -> Unit
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .border(2.dp, AppColors.Blue, RoundedCornerShape(8.dp))
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text("再生バッグ語で足した曲の並べ順(同じ値どうしはランダム)", color = AppColors.DarkWhite, fontSize = 12.sp)
+        SearchSortKey.values().toList().chunked(3).forEach { line ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                line.forEach { k ->
+                    AppButton(if (k == current) "● ${k.label}" else k.label, { onPick(k) }, compact = true)
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AppButton(
+                if (ascending) "向き: 小さい順(押すと大きい順)" else "向き: 大きい順(押すと小さい順)",
+                onToggleDirection,
+                enabled = current != SearchSortKey.RANDOM,
+                compact = true
+            )
+            AppButton("閉じる", onClose, compact = true)
+        }
+    }
+}
+
+/** 光らせる場所つきの文字を、Compose の文字にする(一致した所は 背景 白・文字 暗い青) */
+private fun marked(m: MarkedText): AnnotatedString = buildAnnotatedString {
+    append(m.text)
+    for (r in m.marks) {
+        val start = r.first.coerceIn(0, m.text.length)
+        val end = (r.last + 1).coerceIn(start, m.text.length)
+        addStyle(SpanStyle(background = AppColors.White, color = AppColors.DarkBlue), start, end)
+    }
+}
+
+/** 空欄なら代わりの文字(光らせない) */
+private fun markedOr(m: MarkedText, blank: String): AnnotatedString =
+    if (m.text.isBlank()) AnnotatedString(blank) else marked(m)
+
+/** 3行目「別名: … / 作者: … / コンテンツ: …」(当たったものだけ。開発者の決定 D5) */
+private fun extraLine(hit: TextHit): AnnotatedString? {
+    val parts = listOf("別名" to hit.aliases, "作者" to hit.authors, "コンテンツ" to hit.contents)
+        .filter { it.second.isNotEmpty() }
+    if (parts.isEmpty()) return null
+    return buildAnnotatedString {
+        parts.forEachIndexed { i, (label, names) ->
+            if (i > 0) append(" / ")
+            append("$label: ")
+            names.forEachIndexed { j, n ->
+                if (j > 0) append("、")
+                append(marked(n))
+            }
+        }
+    }
+}
+
+/** 一覧の1行。左に鉛筆(修正画面)、右に ▶ / ⏸、カードを押すと楽曲情報表示画面(まだ無い) */
+@Composable
+private fun SearchSongCard(
+    row: SearchRow,
+    playing: Boolean,
+    onEdit: () -> Unit,
+    onOpen: () -> Unit,
+    onPlayPause: () -> Unit
+) {
+    val shape = RoundedCornerShape(8.dp)
+    val title: AnnotatedString
+    val author: AnnotatedString
+    val extra: AnnotatedString?
+    when (row) {
+        is SearchRow.Hit -> {
+            title = markedOr(row.hit.title, "(無題)")
+            author = markedOr(row.hit.displayAuthor, "(作者なし)")
+            extra = extraLine(row.hit)
+        }
+        is SearchRow.Bag -> {
+            title = AnnotatedString(row.song.title.ifBlank { "(無題)" })
+            author = AnnotatedString(row.song.displayAuthor.ifBlank { "(作者なし)" })
+            extra = null
+        }
+    }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp)
+            .clip(shape)
+            .background(AppColors.DarkBlue)
+            .border(2.dp, AppColors.Blue, shape)
+            .clickable { onOpen() }
+            .padding(vertical = 8.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // 鉛筆(情報追加モードのアイコンと同じ形)
+        Box(
+            Modifier
+                .size(40.dp)
+                .clickable { onEdit() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Edit, contentDescription = "修正", tint = AppColors.White)
+        }
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp)
+        ) {
+            Text(title, color = AppColors.White, fontSize = 16.sp)
+            Text(author, color = AppColors.White, fontSize = 13.sp)
+            if (extra != null) Text(extra, color = AppColors.DarkWhite, fontSize = 12.sp)
+        }
+        // ▶ / ⏸
+        Box(
+            Modifier
+                .size(44.dp)
+                .clickable { onPlayPause() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (playing) "一時停止" else "この曲を流す",
+                tint = AppColors.White
+            )
+        }
+    }
+}

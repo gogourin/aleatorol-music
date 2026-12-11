@@ -27,6 +27,8 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import kotlin.math.roundToLong
 
@@ -38,7 +40,8 @@ class RegisterRequest(
     val initialAuthors: List<AuthorRow>, // 作者行の初期値(読み取れたものだけ)
     val contentNames: List<String>,      // ファイル名から読めたコンテンツ名(コンテンツ行の初期値になる)
     val stripTags: Boolean,              // タグ・ジャケットを剥ぎ取るか(設定。初期値 true)
-    val aacBitrateKbps: Int              // wav / flac を m4a に変換するときのビットレート(設定。初期値 128)
+    val aacBitrateKbps: Int,             // wav / flac を m4a に変換するときのビットレート(設定。初期値 128)
+    val cacheDir: File                   // 本体の記憶装置の、アプリ用の一時置き場(context.cacheDir)。重い作業はここでやる
 )
 
 // 登録と後始末が同時に動かないようにする鍵(登録の途中のファイルを、後始末が「孤児」と間違えないように)
@@ -93,7 +96,8 @@ fun buildRegisterRequest(context: Context, dirs: StorageDirs, file: File): Regis
         initialAuthors = authors,
         contentNames = if (!parsed.needsCheck) parsed.contents else emptyList(),
         stripTags = loadStripArtwork(context),
-        aacBitrateKbps = loadAacBitrateKbps(context)
+        aacBitrateKbps = loadAacBitrateKbps(context),
+        cacheDir = context.cacheDir
     )
 }
 
@@ -148,29 +152,60 @@ suspend fun registerSong(
         timer.lap("中身の判定")
 
         // ① 重い作業(変換・タグの剥ぎ取り)は、DBを止めないよう、トランザクションの外で先に済ませる。
-        // 途中のファイルは、曲/ ではなく、ふだん空の 作業場/ に作る(StorageConfig.kt)。
-        // 曲がたくさん入ったフォルダの中で細切れに書くと、SDカードではとても遅かったため(2026-12-10 の実測)
+        // できあがりは、曲/ ではなく、ふだん空の 作業場/ の .tmp- に置く(StorageConfig.kt)。
+        //
+        // 変換と m4a の書き直しは、本体の記憶装置(アプリのキャッシュ)の中でやる(本体で作業)。
+        // この2つは、音を数百バイトずつ何万回も読み書きする。SDカードでは1回ごとに Android の
+        // 変換の層を通るので、11分の曲で7〜67秒とひどくばらついた(2026-12-11 の実測。時間は全部「中身を写す」)。
+        // 本体では、ルートを本体にした実機の試しで、どれも速かった。
+        // 流れ: 元を本体へ大きなかたまりでコピー → 本体の中で作業 → できあがりを大きなかたまりで 作業場/ へコピー。
+        // 本体の空きが足りないときは、今までどおり SDカードの上で直接やる。
+        // mp3 のタグ除去は、もともと 64KB ずつの読み書きなので、そのまま。
         val tmp = File(dirs.libraryWork, ".tmp-${System.nanoTime()}")
+        val needsCodecWork = convert || (req.stripTags && kind == AudioKind.M4a)
+        val localDir = File(req.cacheDir, LOCAL_WORK_DIR)
+        val useLocal = needsCodecWork && prepareLocalWork(localDir, srcBytes)
+        val localIn = File(localDir, "in-${System.nanoTime()}.$ext")
+        val localOut = File(localDir, "out-${System.nanoTime()}")
         val rewritten: Boolean = try {
-            if (convert) {
-                transcodeToM4a(src, tmp, req.aacBitrateKbps)
+            if (useLocal) {
+                copyInBigChunks(src, localIn, sync = false)
+                timer.lap("本体へコピー")
+                if (convert) {
+                    transcodeToM4a(localIn, localOut, req.aacBitrateKbps)
+                } else {
+                    stripTagsToTemp(localIn, kind.ext, localOut, timer::lap)
+                }
+                timer.lap(if (convert) "変換(AACへ)・本体で" else "書き直し: 閉じる(release)")
+                copyInBigChunks(localOut, tmp, sync = true)
+                timer.lap("作業場へコピー")
                 true
             } else {
-                req.stripTags && stripTagsToTemp(src, kind.ext, tmp, timer::lap)
+                val r = if (convert) {
+                    transcodeToM4a(src, tmp, req.aacBitrateKbps)
+                    true
+                } else {
+                    req.stripTags && stripTagsToTemp(src, kind.ext, tmp, timer::lap)
+                }
+                // m4a の書き直しは、中の段階も別に出る(上の timer::lap)。ここはその残り(閉じる・後片付け)
+                timer.lap(
+                    when {
+                        convert -> "変換(AACへ)・SDカードで"
+                        r && kind == AudioKind.M4a -> "書き直し: 閉じる(release)・SDカードで"
+                        r -> "書き直し(タグ除去)"
+                        else -> "加工なし"
+                    }
+                )
+                r
             }
         } catch (e: Exception) {
             tmp.delete()
             throw e
+        } finally {
+            // 本体側の途中のファイルは、成功しても失敗しても消す
+            localIn.delete()
+            localOut.delete()
         }
-        // m4a の書き直しは、中の段階も別に出る(上の timer::lap)。ここはその残り(閉じる・後片付け)
-        timer.lap(
-            when {
-                convert -> "変換(AACへ)"
-                rewritten && kind == AudioKind.M4a -> "書き直し: 閉じる(release)"
-                rewritten -> "書き直し(タグ除去)"
-                else -> "加工なし"
-            }
-        )
         val duration = readDurationSec(if (rewritten) tmp else src)
         timer.lap("長さの読み取り")
         val outBytes = if (rewritten) tmp.length() else srcBytes
@@ -260,6 +295,43 @@ suspend fun registerSong(
             throw e
         }
     }
+}
+
+// ---------- 本体で作業(重い作業を、本体の記憶装置のキャッシュでやる) ----------
+// 使っている場所: registerSong(上)
+
+// キャッシュの中の作業用フォルダの名前
+private const val LOCAL_WORK_DIR = "register-work"
+
+// 本体で作業できるように用意する。できれば true、できなければ(空きが足りない・作れない)false。
+// 前回アプリが落ちて残った途中のファイルは、ここで消す(libraryLock の中で呼ぶので、使用中のものは無い)
+private fun prepareLocalWork(dir: File, srcBytes: Long): Boolean {
+    return try {
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return false
+        dir.listFiles()?.forEach { it.delete() }
+        // 元のコピー + できあがり + 余裕(変換で大きくなることはまず無いが、多めに見る)
+        dir.usableSpace > srcBytes * 3 + 50L * 1024 * 1024
+    } catch (e: Exception) {
+        false
+    }
+}
+
+// src を dest へ、1MB ずつのかたまりでコピーする(SDカードは、細切れより一気に読み書きするほうがずっと速い)。
+// sync = true なら、最後に記憶装置へ確実に書き出す(SDカードへのコピーで使う)。
+// 失敗したら例外(dest は呼び出し側で消す)。大きさが元と合わなくても例外
+private fun copyInBigChunks(src: File, dest: File, sync: Boolean) {
+    FileInputStream(src).use { input ->
+        FileOutputStream(dest).use { out ->
+            val buf = ByteArray(1 shl 20)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+            }
+            if (sync) out.fd.sync()
+        }
+    }
+    if (dest.length() != src.length()) throw IOException("コピーしたファイルの大きさが元と合いません")
 }
 
 // ---------- 【調査用・一時的】登録にかかった時間 ----------

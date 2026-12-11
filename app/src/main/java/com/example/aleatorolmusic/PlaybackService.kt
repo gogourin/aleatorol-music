@@ -37,6 +37,14 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
   完走 = 自動で次の曲へ進んだ・最後まで流れきった / スキップ = 次の曲へ飛ばした(そのときの位置が c)/
   行方不明 = 再生破棄・停止・冒頭への巻き戻し・アプリを履歴から消した / 再生できなかった = エラー。
 ・アプリが落ちて閉じられなかった行は、次にこのサービスが作られたときに行方不明として閉じる。
+検索モードからの単曲再生(docs/検索モード仕様.txt 第5節。開発者の決定 D7・E1 2026-12-11):
+・シャッフルの曲を流しているときに頼まれたら、その曲の位置を覚えて、プレイリストを [選んだ曲, 止めた曲] にする。
+  選んだ曲が終わる(またはスキップされる)と、止めた曲が覚えた位置から続きを流す。
+  止めた曲の再生履歴は閉じずに取っておき、続きを流したら同じ1回の再生として続ける(Interrupted)。
+・停止中に頼まれたら、選んだ曲だけを流し、終わったら止まる(次の1曲を足さない)。
+・選んだ曲を流している間に別の曲を頼まれたら、選んだ曲だけを入れ替える(戻る先はそのまま)。
+・選んだ曲を流している間の[再生破棄]は、止めていたシャッフルの曲だけを捨てる(選んだ曲は続く)。
+・選んだ曲の MediaItem には経路 OTHER が入っている(NextSongPicker.itemForSong)。履歴の経路もそれになる。
 ・メモリに載せない大きい曲(50MB 超)は、案B: ExoPlayer の読み込みの設定(LoadControl)で、まとめて読ませる。
   「先読みが 1分を切ったら、10分先まで(または 16MB まで)一気に読む」。設定はプレイヤー全体で1つなので、
   メモリに載せた曲にもかかる(メモリから読む回数も減るので、害は無い)。
@@ -92,6 +100,20 @@ const val PLAYBACK_CMD_START = "com.example.aleatorolmusic.START_NEW"
 // 上の命令の結果に入れる値の名前。true = 始められた / false = 流せる曲が無かった
 const val PLAYBACK_RESULT_STARTED = "started"
 
+// 独自の命令「この1曲を流す」(検索モードの単曲再生)。曲IDは PLAYBACK_ARG_SONG_ID に入れる。
+// 結果は PLAYBACK_RESULT_STARTED(false = 曲が無い・ファイルの場所が分からない)
+const val PLAYBACK_CMD_PLAY_SONG = "com.example.aleatorolmusic.PLAY_SONG"
+const val PLAYBACK_ARG_SONG_ID = "songId"
+
+// 独自の命令「再生破棄」。単曲再生の間は、止めていたシャッフルの曲だけを捨てる(それ以外は今までどおり全部やめる)
+const val PLAYBACK_CMD_DISCARD = "com.example.aleatorolmusic.DISCARD"
+
+// 独自の命令「スキップ」。次の曲があれば進む。単曲再生で次が無ければ(停止中から始めた単曲)、止める
+const val PLAYBACK_CMD_SKIP = "com.example.aleatorolmusic.SKIP"
+
+// 止めたシャッフルの曲の MediaItem に入れる目印(続きを流すときに、その曲だと分かるように)
+private const val EXTRA_RESUME_TOKEN = "resumeToken"
+
 // 読み込みの設定(案B。docs/再生仕様.txt 第8節)。
 // 先読みが LOAD_MIN_BUFFER_MS を切ったら読み始め、LOAD_MAX_BUFFER_MS 先まで(または LOAD_TARGET_BYTES まで)読んだら止める。
 // 読み始めと読み終わりの差を大きくして、「たまに一気に読む」形にする(標準は 50秒/50秒 で、少しずつ何度も読む)
@@ -130,6 +152,11 @@ class PlaybackService : MediaSessionService() {
 
     // いま流している1回分の再生(履歴の行と対応)。終わり方が決まったら閉じて null にする
     private var playing: PlaySession? = null
+
+    // 検索からの単曲再生に割り込まれて、止めているシャッフルの曲(無ければ null)。
+    // token = その曲の MediaItem に入れた目印、positionMs = 止めた位置、session = 閉じずに取っておいた再生履歴
+    private class Interrupted(val token: Long, val positionMs: Long, val session: PlaySession?)
+    private var interrupted: Interrupted? = null
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -271,6 +298,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         PlaybackDebugLog.snapshotProvider = null
         endSession(PlayResult.LOST, null, null)
+        dropInterrupted()
         scope.cancel()
         SongMemoryCache.clear()
         releaseEnhancer()
@@ -297,6 +325,106 @@ class PlaybackService : MediaSessionService() {
         player.prepare()
         player.play()
         return true
+    }
+
+    // ---------- 検索からの単曲再生 ----------
+
+    // 曲の経路(MediaItem に入れてある。無ければシャッフル)
+    private fun routeOf(item: MediaItem?): Int =
+        item?.mediaMetadata?.extras?.getInt(EXTRA_ROUTE, PlayRoute.SHUFFLE) ?: PlayRoute.SHUFFLE
+
+    // 検索からの単曲再生の曲か
+    private fun isSingle(item: MediaItem?): Boolean = routeOf(item) == PlayRoute.OTHER
+
+    // 止めた曲の目印(無ければ 0)
+    private fun tokenOf(item: MediaItem?): Long =
+        item?.mediaMetadata?.extras?.getLong(EXTRA_RESUME_TOKEN, 0L) ?: 0L
+
+    // 目印を入れた、同じ曲の MediaItem を作る
+    private fun withToken(item: MediaItem, token: Long): MediaItem {
+        val extras = Bundle(item.mediaMetadata.extras ?: Bundle()).apply { putLong(EXTRA_RESUME_TOKEN, token) }
+        return item.buildUpon()
+            .setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build())
+            .build()
+    }
+
+    // プレイリストの中で、目印 token の曲の位置(無ければ -1)
+    private fun indexOfToken(player: Player, token: Long): Int {
+        for (i in 0 until player.mediaItemCount) if (tokenOf(player.getMediaItemAt(i)) == token) return i
+        return -1
+    }
+
+    // 止めていたシャッフルの曲を捨てる(履歴は行方不明で閉じる)。プレイリストからは外さない(呼ぶ側で)
+    private fun dropInterrupted() {
+        val r = interrupted ?: return
+        interrupted = null
+        r.session?.let { closeSession(it, PlayResult.LOST, r.positionMs, null) }
+    }
+
+    // 1曲を流す。曲が無い・ファイルの場所が分からなければ、何も変えずに false
+    private suspend fun playSingle(player: Player, songId: Long): Boolean {
+        val item = withContext(Dispatchers.IO) {
+            val found = NextSongPicker.itemForSong(this@PlaybackService, songId)
+            found?.localConfiguration?.uri?.let { u -> SongMemoryCache.load(u) }
+            found
+        } ?: return false
+        appendJob?.cancel()
+        val cur = player.currentMediaItem
+        when {
+            // 停止中: 選んだ曲だけ。終わったら止まる(開発者の決定 E1)
+            cur == null || player.mediaItemCount == 0 -> {
+                dropInterrupted()
+                player.setMediaItem(item)
+            }
+            // 単曲を流している: 選んだ曲だけ入れ替える。戻る先(止めているシャッフルの曲)はそのまま後ろに置く。
+            // いまの単曲の履歴は、入れ替わったときに行方不明で閉じる(シャッフル以外なのでアツさは変わらない)
+            isSingle(cur) -> {
+                val items = mutableListOf(item)
+                val r = interrupted
+                if (r != null) {
+                    val i = indexOfToken(player, r.token)
+                    if (i >= 0) items += player.getMediaItemAt(i) else interrupted = null
+                }
+                player.setMediaItems(items, 0, 0L)
+            }
+            // シャッフルの曲を流している: 位置を覚えて止め、[選んだ曲, 止めた曲] にする。
+            // 止めた曲の履歴は閉じずに取っておく(続きを流したら、同じ1回の再生として続ける)
+            else -> {
+                val token = System.nanoTime()
+                interrupted = Interrupted(token, player.currentPosition, playing)
+                playing = null
+                player.setMediaItems(listOf(item, withToken(cur, token)), 0, 0L)
+            }
+        }
+        player.prepare()
+        player.play()
+        return true
+    }
+
+    // 再生破棄。単曲を流している間は、止めていたシャッフルの曲だけ捨てる(選んだ曲は続く。開発者の決定 2026-12-11)
+    private fun discard(player: Player) {
+        if (!isSingle(player.currentMediaItem)) {
+            stopAll(player)
+            return
+        }
+        val r = interrupted ?: return
+        val i = indexOfToken(player, r.token)
+        dropInterrupted()
+        if (i >= 0) player.removeMediaItem(i)
+        dropPlayed(player)   // メモリからも捨てる
+    }
+
+    // スキップ。次の曲があれば進む。単曲で次が無い(停止中から始めた単曲・再生破棄のあと)なら、止める
+    private fun skip(player: Player) {
+        if (player.hasNextMediaItem()) {
+            player.seekToNextMediaItem()
+            return
+        }
+        if (isSingle(player.currentMediaItem)) {
+            endSession(PlayResult.SKIP, player.currentPosition, player.duration)
+            stopAll(player)
+        }
+        // シャッフルで次の1曲をまだ選んでいる一瞬は、今までどおり何もしない
     }
 
     // ---------- 音量 ----------
@@ -375,6 +503,7 @@ class PlaybackService : MediaSessionService() {
     // 再生をやめて、曲も空にする(=停止の状態。通知も消える)
     private fun stopAll(player: Player) {
         endSession(PlayResult.LOST, null, null)   // 途中で止めた = 行方不明
+        dropInterrupted()                         // 単曲に割り込まれて止めていた曲も、行方不明
         player.stop()
         player.clearMediaItems()
         SongMemoryCache.clear()   // メモリに読み込んだ曲も捨てる
@@ -384,6 +513,7 @@ class PlaybackService : MediaSessionService() {
     private fun ensureNextQueued(player: Player) {
         if (player.mediaItemCount == 0) return
         if (player.currentMediaItemIndex < player.mediaItemCount - 1) return   // もう次がある
+        if (isSingle(player.currentMediaItem)) return                          // 単曲で戻る先が無い → 終わったら止まる
         if (appendJob?.isActive == true) return                                // いま選んでいる
         appendJob = scope.launch {
             val item = pickNext() ?: return@launch
@@ -439,15 +569,24 @@ class PlaybackService : MediaSessionService() {
         @Volatile var logId: Long = 0
     }
 
-    // この曲の再生を始めたことを記録する(いまの再生が開いていたら、先に行方不明で閉じる)
-    private fun beginSession(item: MediaItem?) {
+    // この曲の再生を始めたことを記録する(いまの再生が開いていたら、先に行方不明で閉じる)。
+    // ただし、単曲再生に割り込まれて止めていた曲なら、新しく数えずに、取っておいた再生の続きにして、止めた位置へ動かす
+    private fun beginSession(player: Player, item: MediaItem?) {
         endSession(PlayResult.LOST, null, null)
+        val r = interrupted
+        if (r != null && item != null && tokenOf(item) == r.token) {
+            interrupted = null
+            playing = r.session
+            if (r.positionMs > 0) player.seekTo(r.positionMs)   // いまの曲(=止めた曲)の、止めた位置へ
+            return
+        }
         val songId = item?.mediaId?.toLongOrNull() ?: return   // mediaId = 楽曲ID(NextSongPicker.kt)
         val s = PlaySession(songId)
         playing = s
         val db = AppDatabase.get(this)
         val now = System.currentTimeMillis()
-        PlayLogRecorder.launch { s.logId = PlayLogRecorder.start(db, songId, PlayRoute.SHUFFLE, now) }
+        val route = routeOf(item)
+        PlayLogRecorder.launch { s.logId = PlayLogRecorder.start(db, songId, route, now) }
     }
 
     // いまの再生を閉じる。positionMs = c(スキップの位置)、durationMs = t(分からなければ null。DB の長さを使う)。
@@ -455,6 +594,11 @@ class PlaybackService : MediaSessionService() {
     private fun endSession(result: Int, positionMs: Long?, durationMs: Long?) {
         val s = playing ?: return
         playing = null
+        closeSession(s, result, positionMs, durationMs)
+    }
+
+    // 1回分の再生を閉じる(endSession の中身。止めていた曲を捨てるときにも使う)
+    private fun closeSession(s: PlaySession, result: Int, positionMs: Long?, durationMs: Long?) {
         val t = durationMs?.takeIf { it > 0 && it != C.TIME_UNSET }?.let { it / 1000.0 }
         val c = if (result == PlayResult.COMPLETE) t else positionMs?.takeIf { it >= 0 }?.let { it / 1000.0 }
         val db = AppDatabase.get(this)
@@ -483,6 +627,7 @@ class PlaybackService : MediaSessionService() {
             if (mediaItem == null) {
                 // 曲が空になった(画面の[再生破棄]など)→ メモリに読み込んだ曲も全部捨てる
                 endSession(PlayResult.LOST, null, null)   // 再生破棄 = 行方不明
+                dropInterrupted()
                 SongMemoryCache.clear()
                 releaseEnhancer()
                 return
@@ -491,7 +636,7 @@ class PlaybackService : MediaSessionService() {
             // 再生履歴: 自動で進んだ・飛ばしたときは onPositionDiscontinuity で始めてある。
             // それ以外(1曲目を入れた・エラーの曲を外して次になった など)は、ここで始める
             if (playing == null || reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
-                beginSession(mediaItem)
+                beginSession(player, mediaItem)
             }
             dropPlayed(player)
             ensureNextQueued(player)
@@ -508,12 +653,12 @@ class PlaybackService : MediaSessionService() {
                 // 自動で次の曲へ進んだ = 完走
                 reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION -> {
                     endSession(PlayResult.COMPLETE, null, durationOf(player, oldPosition))
-                    beginSession(newPosition.mediaItem)
+                    beginSession(player, newPosition.mediaItem)
                 }
                 // 次の曲へ飛ばした = スキップ(飛ばす前の位置が c)
                 reason == Player.DISCONTINUITY_REASON_SEEK && changed -> {
                     endSession(PlayResult.SKIP, oldPosition.positionMs, durationOf(player, oldPosition))
-                    beginSession(newPosition.mediaItem)
+                    beginSession(player, newPosition.mediaItem)
                 }
                 // 同じ曲の冒頭に巻き戻された = 行方不明で閉じて、新しい再生として数え直す
                 reason == Player.DISCONTINUITY_REASON_SEEK &&
@@ -521,16 +666,17 @@ class PlaybackService : MediaSessionService() {
                     oldPosition.positionMs >= REWIND_MIN_PLAYED_MS &&
                     newPosition.positionMs < oldPosition.positionMs -> {
                     endSession(PlayResult.LOST, oldPosition.positionMs, durationOf(player, oldPosition))
-                    beginSession(newPosition.mediaItem)
+                    beginSession(player, newPosition.mediaItem)
                 }
             }
         }
 
-        // 最後まで流れきった(次の1曲を足すのが間に合わなかったなど)→ 完走として閉じ、新しく選んで続ける
+        // 最後まで流れきった(次の1曲を足すのが間に合わなかったなど)→ 完走として閉じ、新しく選んで続ける。
+        // 単曲再生の曲(戻る先が無い)なら、止まる(開発者の決定 E1)
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED && player.mediaItemCount > 0) {
                 endSession(PlayResult.COMPLETE, null, player.duration)
-                scope.launch { startNew(player) }
+                if (isSingle(player.currentMediaItem)) stopAll(player) else scope.launch { startNew(player) }
             }
         }
 
@@ -540,9 +686,11 @@ class PlaybackService : MediaSessionService() {
             scope.launch {
                 delay(ERROR_RETRY_DELAY_MS)
                 if (player.mediaItemCount == 0) return@launch   // その間に再生破棄された
+                val wasSingle = isSingle(player.currentMediaItem)
                 player.removeMediaItem(player.currentMediaItemIndex)
                 if (player.mediaItemCount == 0) {
-                    startNew(player)       // 次の1曲がまだ無かった → 新しく選ぶ(無ければ止まる)
+                    // 次の1曲がまだ無かった → 新しく選ぶ(無ければ止まる)。単曲再生の曲だったなら止まる
+                    if (wasSingle) stopAll(player) else startNew(player)
                 } else {
                     player.prepare()       // 次の1曲が「いまの曲」になったので、それを鳴らす
                 }
@@ -563,6 +711,9 @@ class PlaybackService : MediaSessionService() {
             val base = super.onConnect(session, controller)
             val sessionCommands = base.availableSessionCommands.buildUpon()
                 .add(SessionCommand(PLAYBACK_CMD_START, Bundle.EMPTY))
+                .add(SessionCommand(PLAYBACK_CMD_PLAY_SONG, Bundle.EMPTY))
+                .add(SessionCommand(PLAYBACK_CMD_DISCARD, Bundle.EMPTY))
+                .add(SessionCommand(PLAYBACK_CMD_SKIP, Bundle.EMPTY))
                 .build()
             val playerCommands = base.availablePlayerCommands.buildUpon()
                 .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
@@ -578,17 +729,27 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction != PLAYBACK_CMD_START) {
-                return super.onCustomCommand(session, controller, customCommand, args)
+            when (customCommand.customAction) {
+                PLAYBACK_CMD_START, PLAYBACK_CMD_PLAY_SONG -> {
+                    // 曲選びは DB を読むので、終わったら結果を返す(それまでは「結果待ち」の入れ物を返しておく)
+                    val songId = args.getLong(PLAYBACK_ARG_SONG_ID, 0L)
+                    val isPlaySong = customCommand.customAction == PLAYBACK_CMD_PLAY_SONG
+                    val result = SettableFuture.create<SessionResult>()
+                    scope.launch {
+                        val started = if (isPlaySong) playSingle(session.player, songId) else startNew(session.player)
+                        val extras = Bundle().apply { putBoolean(PLAYBACK_RESULT_STARTED, started) }
+                        result.set(SessionResult(SessionResult.RESULT_SUCCESS, extras))
+                    }
+                    return result
+                }
+                PLAYBACK_CMD_DISCARD, PLAYBACK_CMD_SKIP -> {
+                    if (customCommand.customAction == PLAYBACK_CMD_DISCARD) discard(session.player) else skip(session.player)
+                    val done = SettableFuture.create<SessionResult>()
+                    done.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                    return done
+                }
+                else -> return super.onCustomCommand(session, controller, customCommand, args)
             }
-            // 曲選びは DB を読むので、終わったら結果を返す(それまでは「結果待ち」の入れ物を返しておく)
-            val result = SettableFuture.create<SessionResult>()
-            scope.launch {
-                val started = startNew(session.player)
-                val extras = Bundle().apply { putBoolean(PLAYBACK_RESULT_STARTED, started) }
-                result.set(SessionResult(SessionResult.RESULT_SUCCESS, extras))
-            }
-            return result
         }
     }
 }

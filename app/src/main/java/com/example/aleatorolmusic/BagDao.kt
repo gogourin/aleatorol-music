@@ -5,7 +5,7 @@ package com.example.aleatorolmusic
 
 RoomBagSource は、この DAO を BagSource(BagData.kt)の形にしたもの。BagEvaluator に渡して使う。
 ここの関数は suspend ではない(その場で読む)。メインスレッドから呼ぶと Room が止めるので、
-必ず Dispatchers.IO などの裏のスレッドで呼ぶこと(BagTestScreen を参照)。
+必ず Dispatchers.IO などの裏のスレッドで呼ぶこと(SearchScreen.kt を参照)。
 */
 import androidx.room.Dao
 import androidx.room.Query
@@ -43,7 +43,7 @@ interface BagDao {
     @Query("SELECT songId AS id, lyrics AS text FROM song_lyrics WHERE songId > :afterSongId ORDER BY songId LIMIT :limit")
     fun lyricsPage(afterSongId: Long, limit: Int): List<BagIdText>
 
-    // 仮の画面の表示用(結果の曲の、作者IDとコンテンツIDの全部)。songIds は 900 個以下で呼ぶこと
+    // 結果の曲の、作者IDとコンテンツIDの全部(以前の仮の画面 BagTestScreen で使っていた。今は使っていない)。songIds は 900 個以下で呼ぶこと
     @Query("SELECT songId, artistId, role FROM song_credit WHERE songId IN (:songIds)")
     fun creditsOf(songIds: List<Long>): List<BagCredit>
 

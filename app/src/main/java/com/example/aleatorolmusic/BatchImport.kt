@@ -451,7 +451,8 @@ suspend fun runBatchSong(
                 initialAuthors = plan.form.authors,
                 contentNames = emptyList(),
                 stripTags = loadStripArtwork(context),
-                aacBitrateKbps = loadAacBitrateKbps(context)
+                aacBitrateKbps = loadAacBitrateKbps(context),
+                cacheDir = context.cacheDir
             )
             // 確度 0 で登録する(lastCheckedAt = 0 = 未確認。確認機能で見直す前提)
             registerSong(db, req, plan.form, confidence = 0.0, nowMillis = System.currentTimeMillis())

@@ -126,6 +126,7 @@ suspend fun registerSong(
     nowMillis: Long
 ) {
     val timer = RegisterTimer()   // 【調査用】段階ごとの時間を測る(下の RegisterTiming)
+    val measuringAtStart = AutoLoudness.isRunning   // 【調査用】始めたとき、裏で音量を測っていたか
     libraryLock.withLock {
         timer.lap("順番待ち")      // ほかの登録・吐き出しが動いていると、ここで待つ
         val dirs = req.dirs
@@ -155,15 +156,17 @@ suspend fun registerSong(
                 transcodeToM4a(src, tmp, req.aacBitrateKbps)
                 true
             } else {
-                req.stripTags && stripTagsToTemp(src, kind.ext, tmp)
+                req.stripTags && stripTagsToTemp(src, kind.ext, tmp, timer::lap)
             }
         } catch (e: Exception) {
             tmp.delete()
             throw e
         }
+        // m4a の書き直しは、中の段階も別に出る(上の timer::lap)。ここはその残り(閉じる・後片付け)
         timer.lap(
             when {
                 convert -> "変換(AACへ)"
+                rewritten && kind == AudioKind.M4a -> "書き直し: 閉じる(release)"
                 rewritten -> "書き直し(タグ除去)"
                 else -> "加工なし"
             }
@@ -235,7 +238,8 @@ suspend fun registerSong(
             // 再生記録(PlaybackDebugLog)には入れない: 一括取り込みで数百行になり、無音の件の記録を押し流すため
             val text = timer.report(
                 "形式: ${kind.ext}(${kind.name}) / 長さ: ${duration ?: "?"}秒 / " +
-                    "大きさ: ${mb(srcBytes)} → ${mb(outBytes)}"
+                    "大きさ: ${mb(srcBytes)} → ${mb(outBytes)}\n" +
+                    "裏の音量測定: 始めたとき ${yesNo(measuringAtStart)} / 終わったとき ${yesNo(AutoLoudness.isRunning)}"
             )
             RegisterTiming.lastText = text
         } catch (e: Exception) {
@@ -291,6 +295,8 @@ private class RegisterTimer {
 
     private fun sec(ms: Long): String = String.format(java.util.Locale.ROOT, "%.1f秒", ms / 1000.0)
 }
+
+private fun yesNo(b: Boolean): String = if (b) "測定中" else "なし"
 
 // バイト数を「1.23MB」の形に
 private fun mb(bytes: Long): String = String.format(java.util.Locale.ROOT, "%.2fMB", bytes / 1_048_576.0)

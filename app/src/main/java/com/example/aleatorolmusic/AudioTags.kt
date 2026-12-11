@@ -57,10 +57,11 @@ fun readDurationSec(file: File): Int? {
 // src からタグを剥ぎ取った音声を tmp に書く。
 // 戻り値: true = tmp を書いた / false = src にもともとタグが無かったので何もしていない(src をそのまま使える)
 // 失敗したら例外(tmp が中途半端に残ることがあるので、呼び出し側で消すこと)
-fun stripTagsToTemp(src: File, ext: String, tmp: File): Boolean = when (ext) {
+// lap: 【調査用・一時的】m4a の書き直しの途中で、段階の区切りごとに呼ぶ(登録が遅い件。Registrar.kt の RegisterTimer)
+fun stripTagsToTemp(src: File, ext: String, tmp: File, lap: (String) -> Unit = {}): Boolean = when (ext) {
     "mp3" -> stripMp3Tags(src, tmp)
     "m4a" -> {
-        remuxM4a(src, tmp)
+        remuxM4a(src, tmp, lap)
         true
     }
     else -> throw IOException("この形式は、まだ対応していません: .$ext")
@@ -137,12 +138,13 @@ private fun stripMp3Tags(src: File, tmp: File): Boolean {
 }
 
 // m4a: 音声のトラックだけを読んで、新しい m4a に書き直す(タグ・ジャケットは引き継がれない)
-private fun remuxM4a(src: File, tmp: File) {
+private fun remuxM4a(src: File, tmp: File, lap: (String) -> Unit) {
     val extractor = MediaExtractor()
     var muxer: MediaMuxer? = null
     var started = false
     try {
         extractor.setDataSource(src.absolutePath)
+        lap("書き直し: 元を開く")
 
         var audioTrack = -1
         var format: MediaFormat? = null
@@ -163,6 +165,7 @@ private fun remuxM4a(src: File, tmp: File) {
         val outTrack = m.addTrack(format)
         m.start()
         started = true
+        lap("書き直し: 書き込み先を作る")
 
         // 1サンプルの最大の大きさ(分かっていればそれ、分からなければ 1MB)
         val maxSize = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
@@ -180,8 +183,10 @@ private fun remuxM4a(src: File, tmp: File) {
             m.writeSampleData(outTrack, buffer, info)
             extractor.advance()
         }
+        lap("書き直し: 中身を写す")
         m.stop()
         started = false
+        lap("書き直し: 書き終わり(stop)")
     } finally {
         try {
             if (started) muxer?.stop()

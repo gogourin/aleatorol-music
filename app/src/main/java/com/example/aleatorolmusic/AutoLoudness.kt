@@ -35,6 +35,9 @@ object AutoLoudness {
     // いま測っているか
     private val running = AtomicBoolean(false)
 
+    // 【調査用】今、裏で測っている最中か(登録が遅い件で、取り合いを疑って表示する。Registrar.kt)
+    val isRunning: Boolean get() = running.get()
+
     // 測っている途中で kick されたか(true なら、終わったあとにもう一度探す)
     @Volatile private var again = false
 

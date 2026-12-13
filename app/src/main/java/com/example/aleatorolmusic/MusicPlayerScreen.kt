@@ -288,12 +288,13 @@ fun MusicPlayerScreen() {
             )
         }
 
-        // モード3(検索)も同じ。今は再生バッグ語の仮の画面(BagTestScreen)で、
-        // 他のモードへ移っても、書きかけの式を失わないように組み立てたまま残す
+        // モード3(検索)も同じ。他のモードへ移っても、検索結果を失わないように組み立てたまま残す
         HiddenWhen(hidden = mode != AppMode.Search) {
             SearchModeContent(
                 topPad = menuRowHeight,   // 上のバーに隠れない高さ
-                bottomPad = pr * 7        // 真ん中の再生ボタンより上
+                bottomPad = pr * 7,       // 真ん中の再生ボタンより上
+                player = player,          // 一覧の ▶ / ⏸(単曲再生)
+                active = mode == AppMode.Search
             )
         }
 
@@ -812,12 +813,12 @@ private fun RegisterModeContent(topPad: Dp, bottomPad: Dp, active: Boolean) {
     }
 }
 
-/** モード3(検索)のコンテンツ。今は再生バッグ語の仮の画面(前提書の X1・X2)。
- *  本物の検索モード(Q1)を作るときに置き換える */
+/** モード3(検索)のコンテンツ(SearchScreen.kt。前提書 Q1)。
+ *  active = いま見えているか(隠れている間は、修正画面の戻るボタンに反応させない) */
 @Composable
-private fun SearchModeContent(topPad: Dp, bottomPad: Dp) {
+private fun SearchModeContent(topPad: Dp, bottomPad: Dp, player: PlayerConnection, active: Boolean) {
     CompositionLocalProvider(LocalContentColor provides AppColors.White) {
-        BagTestScreen(PaddingValues(top = topPad, bottom = bottomPad))
+        SearchScreen(PaddingValues(top = topPad, bottom = bottomPad), player = player, active = active)
     }
 }
 

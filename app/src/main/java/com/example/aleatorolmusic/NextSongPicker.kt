@@ -23,17 +23,37 @@ object NextSongPicker {
         val dirs = loadStorageDirs(context) ?: return null   // 保存場所が未設定なら、ファイルの場所が分からない
         val dao = AppDatabase.get(context).songDao()
         val song = (if (DebugAlternate.enabled.value) pickAlternate(dao) else dao.pickRandomPlayable()) ?: return null
-        val file = dirs.fromRelativePath(song.filePath)
+        return itemOf(
+            dirs, song.id, song.title, song.filePath,
+            playbackGainDb(song.loudnessLufs, song.trackPeak, song.volumeChoice)
+        )
+    }
+
+    // 検索からの再生用: 曲IDで指定した1曲を、再生できる形にする。
+    // 曲が無い・ファイルの場所が決まっていない・保存場所が未設定なら null。DBを読むので、IOスレッドで呼ぶこと
+    suspend fun itemForSong(context: Context, songId: Long): MediaItem? {
+        val dirs = loadStorageDirs(context) ?: return null
+        val song = AppDatabase.get(context).songDao().getById(songId) ?: return null
+        val path = song.filePath ?: return null
+        return itemOf(
+            dirs, song.id, song.title, path,
+            playbackGainDb(song.loudnessLufs, song.trackPeak, song.volumeChoice)
+        )
+    }
+
+    // 1曲分の MediaItem を作る
+    private fun itemOf(dirs: StorageDirs, id: Long, title: String, filePath: String, gainDb: Double): MediaItem {
+        val file = dirs.fromRelativePath(filePath)
         return MediaItem.Builder()
-            .setMediaId(song.id.toString())   // 楽曲ID(画面側は、これで「いまの曲」を知る)
+            .setMediaId(id.toString())   // 楽曲ID(画面側は、これで「いまの曲」を知る)
             .setUri(Uri.fromFile(file))
             .setMediaMetadata(
                 // 通知・ロック画面に出す情報。P1 では曲名だけ。
                 // extras に、再生のときに足す音量(dB)を入れておく(選んだ時点の値。VolumeLevel.kt)
                 MediaMetadata.Builder()
-                    .setTitle(song.title)
+                    .setTitle(title)
                     .setExtras(Bundle().apply {
-                        putDouble(EXTRA_GAIN_DB, playbackGainDb(song.loudnessLufs, song.trackPeak, song.volumeChoice))
+                        putDouble(EXTRA_GAIN_DB, gainDb)
                     })
                     .build()
             )

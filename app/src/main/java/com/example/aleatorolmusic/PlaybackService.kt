@@ -18,10 +18,10 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
 節電(docs/再生仕様.txt 第8節「案C」):
 ・曲を選んだら、すぐにそのファイルをまるごとメモリに読み込む(SongMemoryCache.kt)。
   再生の部品は、メモリにあればメモリから読む(MemoryFirstDataSource)。記憶装置を読むのは曲の切り替わりの1回だけになる。
-・プレイリストから外れた曲はメモリからも捨てる。停止したら全部捨てる。
+・プレイリストから外れた曲はメモリからも捨てる。停止したら全部捨てる(検索からの再生の曲は残す)。
 音量(docs/音量仕様.txt):
 ・曲ごとに「足す量(dB)」を、曲を選んだときに決めて MediaItem に入れておく(NextSongPicker.kt・VolumeLevel.kt)。
-  曲が変わったら(onMediaItemTransition)それを当てる(applyGain)。
+  曲が変わったら(onMediaItemTransition)それを当てる(AudioLevel.apply。プレイヤーごと)。
   下げる → player.volume(0〜1)。上げる → player.volume は 1 にして、LoudnessEnhancer(Android の音の効果)で上げる。
   上げる量は、その曲の余裕(ピークを上限まで上げられる量)まで。上げない曲では LoudnessEnhancer を外す
   (音の効果が付いていると、将来オーディオオフロードを使えなくなるため)。
@@ -37,6 +37,13 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
   完走 = 自動で次の曲へ進んだ・最後まで流れきった / スキップ = 次の曲へ飛ばした(そのときの位置が c)/
   行方不明 = 再生破棄・停止・冒頭への巻き戻し・アプリを履歴から消した / 再生できなかった = エラー。
 ・アプリが落ちて閉じられなかった行は、次にこのサービスが作られたときに行方不明として閉じる。
+検索からの再生(docs/検索モード仕様.txt 第5節。開発者の決定 2026-12-13):
+・シャッフル再生とは別のプレイヤー(searchPlayer)で流す。画面下の3つのボタン・通知・ロック画面は、シャッフル再生だけを動かす。
+  検索からの再生は、検索モードの一覧の ▶ / ⏸ だけで動かす。
+・お互いに干渉するのは2つだけ:
+  検索からの再生が始まる(再開も)→ シャッフル再生を一時停止 / シャッフル再生が始まる(再開も)→ 検索からの再生を一時停止。
+・検索からの曲は1曲だけ。最後まで流れたら止まる(次の曲は無い)。再生履歴の経路は OTHER(アツさは最後まで再生したときだけ)。
+・音量補正・オフロードは、プレイヤーごとに持つ(AudioLevel)。メモリに読み込んだ曲は、両方のプレイヤーの曲を残す(trimMemory)。
 ・メモリに載せない大きい曲(50MB 超)は、案B: ExoPlayer の読み込みの設定(LoadControl)で、まとめて読ませる。
   「先読みが 1分を切ったら、10分先まで(または 16MB まで)一気に読む」。設定はプレイヤー全体で1つなので、
   メモリに載せた曲にもかかる(メモリから読む回数も減るので、害は無い)。
@@ -92,6 +99,15 @@ const val PLAYBACK_CMD_START = "com.example.aleatorolmusic.START_NEW"
 // 上の命令の結果に入れる値の名前。true = 始められた / false = 流せる曲が無かった
 const val PLAYBACK_RESULT_STARTED = "started"
 
+// 独自の命令「検索からの再生で、この1曲を流す」。曲IDは PLAYBACK_ARG_SONG_ID に入れる。
+// 結果は PLAYBACK_RESULT_STARTED(false = 曲が無い・ファイルの場所が分からない)
+const val PLAYBACK_CMD_PLAY_SONG = "com.example.aleatorolmusic.PLAY_SONG"
+const val PLAYBACK_ARG_SONG_ID = "songId"
+
+// 独自の命令「検索からの再生を一時停止 / 再開」
+const val PLAYBACK_CMD_SEARCH_PAUSE = "com.example.aleatorolmusic.SEARCH_PAUSE"
+const val PLAYBACK_CMD_SEARCH_RESUME = "com.example.aleatorolmusic.SEARCH_RESUME"
+
 // 読み込みの設定(案B。docs/再生仕様.txt 第8節)。
 // 先読みが LOAD_MIN_BUFFER_MS を切ったら読み始め、LOAD_MAX_BUFFER_MS 先まで(または LOAD_TARGET_BYTES まで)読んだら止める。
 // 読み始めと読み終わりの差を大きくして、「たまに一気に読む」形にする(標準は 50秒/50秒 で、少しずつ何度も読む)
@@ -122,11 +138,13 @@ class PlaybackService : MediaSessionService() {
     // 「次の1曲」を選んでいる最中の処理(二重に足さないため)
     private var appendJob: Job? = null
 
-    // 音量を上げるときだけ使う、Android の音の効果。上げない曲では外す(null)
-    private var enhancer: LoudnessEnhancer? = null
+    // 音量補正とオフロード(プレイヤーごと)。シャッフル再生用と、検索からの再生用
+    private var shuffleLevel: AudioLevel? = null
+    private var searchLevel: AudioLevel? = null
 
-    // オフロードをいま頼んでいるか(null = まだ一度も決めていない)。同じ値を何度も設定しないため
-    private var offloadOn: Boolean? = null
+    // 検索からの再生のプレイヤー(シャッフル再生とは別。MediaSession にはつながない)と、その再生履歴
+    private var searchPlayer: ExoPlayer? = null
+    private var searchPlaying: PlaySession? = null
 
     // いま流している1回分の再生(履歴の行と対応)。終わり方が決まったら閉じて null にする
     private var playing: PlaySession? = null
@@ -136,28 +154,14 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         // 前に落ちて閉じられなかった再生履歴を、行方不明として閉じる(このプロセスで1回だけ)
         PlayLogRecorder.recoverPendingOnce(this)
-        // ファイルを開くとき、メモリに読み込んであればメモリから読む(SongMemoryCache.kt)
-        val mediaSourceFactory = DefaultMediaSourceFactory(MemoryFirstDataSource.Factory(DefaultDataSource.Factory(this)))
-        // 大きい曲(メモリに載せない曲)を、まとめて読ませる設定(案B)
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(LOAD_MIN_BUFFER_MS, LOAD_MAX_BUFFER_MS, LOAD_FOR_PLAYBACK_MS, LOAD_FOR_REBUFFER_MS)
-            .setTargetBufferBytes(LOAD_TARGET_BYTES)
-            .build()
-        val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(mediaSourceFactory)
-            .setLoadControl(loadControl)
-            // 音楽として鳴らす。true = オーディオフォーカスを Media3 に任せる
-            // (電話などで一時停止し、終わったら再開する)
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                    .build(),
-                true
-            )
-            .setHandleAudioBecomingNoisy(true)   // イヤホンが抜けたら一時停止
-            .build()
+        val player = buildPlayer()
         player.addListener(PlayerEvents(player))
+        shuffleLevel = AudioLevel(player, isShuffle = true)
+        // 検索からの再生のプレイヤー(同じ作り。別の音のセッションになるので、音量補正も別に持つ)
+        val sp = buildPlayer()
+        sp.addListener(SearchEvents(sp))
+        searchPlayer = sp
+        searchLevel = AudioLevel(sp, isShuffle = false).also { it.setOffload(true) }
         // デバッグ表示用(OffloadStatus.kt): CPU を休ませているか
         player.addAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
             override fun onSleepingForOffloadChanged(sleepingForOffload: Boolean) {
@@ -253,9 +257,35 @@ class PlaybackService : MediaSessionService() {
         })
         // [無音の記録を保存]を押したときの、そのときの様子
         PlaybackDebugLog.snapshotProvider = { snapshot(player) }
-        setOffload(player, true)   // 基本はオフロードを頼む
+        shuffleLevel?.setOffload(true)   // 基本はオフロードを頼む
         session = MediaSession.Builder(this, player)
             .setCallback(SessionCallback())
+            .build()
+    }
+
+    // 再生のプレイヤーを1つ作る(シャッフル再生用・検索からの再生用で同じ作り)
+    @OptIn(UnstableApi::class)
+    private fun buildPlayer(): ExoPlayer {
+        // ファイルを開くとき、メモリに読み込んであればメモリから読む(SongMemoryCache.kt)
+        val mediaSourceFactory = DefaultMediaSourceFactory(MemoryFirstDataSource.Factory(DefaultDataSource.Factory(this)))
+        // 大きい曲(メモリに載せない曲)を、まとめて読ませる設定(案B)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(LOAD_MIN_BUFFER_MS, LOAD_MAX_BUFFER_MS, LOAD_FOR_PLAYBACK_MS, LOAD_FOR_REBUFFER_MS)
+            .setTargetBufferBytes(LOAD_TARGET_BYTES)
+            .build()
+        return ExoPlayer.Builder(this)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .setLoadControl(loadControl)
+            // 音楽として鳴らす。true = オーディオフォーカスを Media3 に任せる
+            // (電話などで一時停止し、終わったら再開する)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(C.USAGE_MEDIA)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                    .build(),
+                true
+            )
+            .setHandleAudioBecomingNoisy(true)   // イヤホンが抜けたら一時停止
             .build()
     }
 
@@ -265,15 +295,21 @@ class PlaybackService : MediaSessionService() {
     // アプリを履歴から消したら、再生を止めてサービスも終わる(開発者の決定 Q4)
     override fun onTaskRemoved(rootIntent: Intent?) {
         session?.let { stopAll(it.player) }
+        stopSearch()
         stopSelf()
     }
 
     override fun onDestroy() {
         PlaybackDebugLog.snapshotProvider = null
         endSession(PlayResult.LOST, null, null)
+        closeSearchSession(PlayResult.LOST, null, null)
         scope.cancel()
         SongMemoryCache.clear()
-        releaseEnhancer()
+        shuffleLevel?.release()
+        searchLevel?.release()
+        searchPlayer?.release()
+        searchPlayer = null
+        SearchPlayback.now.value = SearchNow(null, false)
         OffloadStatus.reset()
         session?.run {
             player.release()
@@ -299,68 +335,177 @@ class PlaybackService : MediaSessionService() {
         return true
     }
 
-    // ---------- 音量 ----------
+    // ---------- 検索からの再生(シャッフル再生とは別のプレイヤー) ----------
 
-    // いまの曲の「足す量(dB)」を当てる。下げるのは player.volume、上げるのは LoudnessEnhancer
-    @OptIn(UnstableApi::class)
-    private fun applyGain(player: Player, item: MediaItem) {
-        val gainDb = item.mediaMetadata.extras?.getDouble(EXTRA_GAIN_DB, 0.0) ?: 0.0
-        PlaybackDebugLog.add("音量を当てる: 曲${item.mediaId} 足す量${"%.2f".format(gainDb)}dB 位置${player.currentPosition}ms")
-        if (gainDb <= 0.0) {
-            // 対策(docs/再生仕様.txt 第9節「無音の不具合」): オフロードに戻るとき、まれに再生位置は進むのに無音になる。
-            // 実機で「曲の頭へ戻すと鳴る(途中へ動かしても鳴らない)」ことが分かったので、
-            // 切り替えたら、始まったばかりの今の曲を頭から流し直す。
-            // 流し直す前に音量を 0 にしておくので、最初の一瞬が2回聞こえることはない(曲の頭に短い無音が入るだけ)。
-            // 再生の部品への頼みごと(音量・設定・位置)は、頼んだ順に処理される
-            val restart = offloadOn == false && player.currentPosition < RESTART_AFTER_SWITCH_MAX_MS
-            if (restart) player.volume = 0f
-            releaseEnhancer()
-            setOffload(player, true)          // 下げる(または そのまま)の曲は、オフロードで流す
-            if (restart) player.seekTo(player.currentMediaItemIndex, 0L)
-            player.volume = volumeOfGain(gainDb)
-            return
-        }
-        setOffload(player, false)             // 上げる曲は、オフロードを切ってから音の効果をかける
-        player.volume = 1f
-        val sessionId = (player as? ExoPlayer)?.audioSessionId ?: return
-        try {
-            val e = enhancer ?: LoudnessEnhancer(sessionId).also { enhancer = it }
-            e.setTargetGain((gainDb * 100).toInt())   // 単位は mB(100分の1 dB)
-            e.enabled = true
-            PlaybackDebugLog.add("効果(LoudnessEnhancer)をかけた: ${(gainDb * 100).toInt()}mB セッション$sessionId")
-        } catch (ex: Exception) {
-            // 端末が音の効果に対応していない → 上げずに流す
-            PlaybackDebugLog.add("効果をかけられなかった: $ex")
-            releaseEnhancer()
-        }
+    // 検索からの再生で、この1曲を流す。曲が無い・ファイルの場所が分からなければ、何も変えずに false。
+    // 流していた検索の曲があれば、それは行方不明で閉じる(経路 OTHER なのでアツさは変わらない)
+    private suspend fun playSearch(songId: Long): Boolean {
+        val sp = searchPlayer ?: return false
+        val item = withContext(Dispatchers.IO) {
+            val found = NextSongPicker.itemForSong(this@PlaybackService, songId)
+            found?.localConfiguration?.uri?.let { u -> SongMemoryCache.load(u) }
+            found
+        } ?: return false
+        closeSearchSession(PlayResult.LOST, sp.currentPosition, sp.duration)
+        sp.setMediaItem(item)
+        sp.prepare()
+        sp.play()   // → SearchEvents.onPlayWhenReadyChanged が、シャッフル再生を一時停止する
+        beginSearchSession(songId)
+        trimMemory()
+        return true
     }
 
-    // オフロードを頼む / 切る。値が変わるときだけ、再生の部品の設定(TrackSelectionParameters)を書き換える。
-    // 書き換えると音を出す部品が作り直されるので、短い途切れが出ることがある
-    @OptIn(UnstableApi::class)
-    private fun setOffload(player: Player, on: Boolean) {
-        if (offloadOn == on) return
-        PlaybackDebugLog.add("オフロードを ${if (on) "頼む" else "切る"}(前: $offloadOn)位置${player.currentPosition}ms")
-        offloadOn = on
-        val mode = if (on) TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-                   else TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
-        val prefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
-            .setAudioOffloadMode(mode)
-            .setIsGaplessSupportRequired(false)   // つなぎ目なしは条件にしない
-            .build()
-        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
-            .setAudioOffloadPreferences(prefs)
-            .build()
-        OffloadStatus.setRequested(on)
+    // 検索からの再生を止めて、曲も空にする(アプリを履歴から消したとき・最後まで流れたとき・再生できなかったとき)
+    private fun stopSearch() {
+        val sp = searchPlayer ?: return
+        closeSearchSession(PlayResult.LOST, sp.currentPosition, sp.duration)
+        sp.stop()
+        sp.clearMediaItems()
+        searchLevel?.release()
+        trimMemory()
+        publishSearch()
     }
 
-    private fun releaseEnhancer() {
-        if (enhancer != null) PlaybackDebugLog.add("効果(LoudnessEnhancer)を外した")
-        try {
-            enhancer?.release()
-        } catch (e: Exception) {
+    // 検索からの再生の状態を、画面へ知らせる(SearchPlayback。同じプロセスなので直接渡す)
+    private fun publishSearch() {
+        val sp = searchPlayer
+        val id = sp?.currentMediaItem?.mediaId?.toLongOrNull()
+        SearchPlayback.now.value = SearchNow(id, id != null && sp?.playWhenReady == true)
+    }
+
+    // メモリに読み込んだ曲のうち、両方のプレイヤーのプレイリストに無いものを捨てる
+    private fun trimMemory() {
+        val keep = HashSet<String>()
+        val players = listOfNotNull(session?.player, searchPlayer)
+        for (p in players) {
+            for (j in 0 until p.mediaItemCount) {
+                p.getMediaItemAt(j).localConfiguration?.uri?.toString()?.let { keep += it }
+            }
         }
-        enhancer = null
+        SongMemoryCache.retainOnly(keep)
+    }
+
+    private fun beginSearchSession(songId: Long) {
+        val s = PlaySession(songId)
+        searchPlaying = s
+        val db = AppDatabase.get(this)
+        val now = System.currentTimeMillis()
+        PlayLogRecorder.launch { s.logId = PlayLogRecorder.start(db, songId, PlayRoute.OTHER, now) }
+    }
+
+    private fun closeSearchSession(result: Int, positionMs: Long?, durationMs: Long?) {
+        val s = searchPlaying ?: return
+        searchPlaying = null
+        closeSession(s, result, positionMs, durationMs)
+    }
+
+    // 検索からの再生のプレイヤーの出来事への反応
+    private inner class SearchEvents(private val sp: ExoPlayer) : Player.Listener {
+        // 再生が始まった(再開も)→ シャッフル再生を一時停止する(干渉その1)
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) session?.player?.let { if (it.playWhenReady) it.pause() }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mediaItem != null) searchLevel?.apply(mediaItem)   // この曲の音量にする
+        }
+
+        // 最後まで流れた → 完走で閉じて、止まる(次の曲は無い)
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED && sp.mediaItemCount > 0) {
+                closeSearchSession(PlayResult.COMPLETE, null, sp.duration)
+                stopSearch()
+            }
+        }
+
+        // 再生できなかった → 記録して止まる(アツさは変えない)
+        override fun onPlayerError(error: PlaybackException) {
+            closeSearchSession(PlayResult.ERROR, sp.currentPosition, sp.duration)
+            stopSearch()
+        }
+
+        override fun onEvents(player: Player, events: Player.Events) = publishSearch()
+    }
+
+    // ---------- 音量とオフロード(プレイヤーごと) ----------
+
+    // 1つのプレイヤーの、音量補正(LoudnessEnhancer)とオフロードの状態。
+    // isShuffle = シャッフル再生のプレイヤーか(デバッグ表示 OffloadStatus と記録は、シャッフル再生のものだけ)
+    private inner class AudioLevel(private val player: ExoPlayer, private val isShuffle: Boolean) {
+        // 音量を上げるときだけ使う、Android の音の効果。上げない曲では外す(null)
+        var enhancer: LoudnessEnhancer? = null
+            private set
+
+        // オフロードをいま頼んでいるか(null = まだ一度も決めていない)。同じ値を何度も設定しないため
+        var offloadOn: Boolean? = null
+            private set
+
+        private fun log(text: String) {
+            PlaybackDebugLog.add(if (isShuffle) text else "[検索] $text")
+        }
+
+        // いまの曲の「足す量(dB)」を当てる。下げるのは player.volume、上げるのは LoudnessEnhancer
+        @OptIn(UnstableApi::class)
+        fun apply(item: MediaItem) {
+            val gainDb = item.mediaMetadata.extras?.getDouble(EXTRA_GAIN_DB, 0.0) ?: 0.0
+            log("音量を当てる: 曲${item.mediaId} 足す量${"%.2f".format(gainDb)}dB 位置${player.currentPosition}ms")
+            if (gainDb <= 0.0) {
+                // 対策(docs/再生仕様.txt 第9節「無音の不具合」): オフロードに戻るとき、まれに再生位置は進むのに無音になる。
+                // 実機で「曲の頭へ戻すと鳴る(途中へ動かしても鳴らない)」ことが分かったので、
+                // 切り替えたら、始まったばかりの今の曲を頭から流し直す。
+                // 流し直す前に音量を 0 にしておくので、最初の一瞬が2回聞こえることはない(曲の頭に短い無音が入るだけ)。
+                // 再生の部品への頼みごと(音量・設定・位置)は、頼んだ順に処理される
+                val restart = offloadOn == false && player.currentPosition < RESTART_AFTER_SWITCH_MAX_MS
+                if (restart) player.volume = 0f
+                release()
+                setOffload(true)          // 下げる(または そのまま)の曲は、オフロードで流す
+                if (restart) player.seekTo(player.currentMediaItemIndex, 0L)
+                player.volume = volumeOfGain(gainDb)
+                return
+            }
+            setOffload(false)             // 上げる曲は、オフロードを切ってから音の効果をかける
+            player.volume = 1f
+            val sessionId = player.audioSessionId
+            try {
+                val e = enhancer ?: LoudnessEnhancer(sessionId).also { enhancer = it }
+                e.setTargetGain((gainDb * 100).toInt())   // 単位は mB(100分の1 dB)
+                e.enabled = true
+                log("効果(LoudnessEnhancer)をかけた: ${(gainDb * 100).toInt()}mB セッション$sessionId")
+            } catch (ex: Exception) {
+                // 端末が音の効果に対応していない → 上げずに流す
+                log("効果をかけられなかった: $ex")
+                release()
+            }
+        }
+
+        // オフロードを頼む / 切る。値が変わるときだけ、再生の部品の設定(TrackSelectionParameters)を書き換える。
+        // 書き換えると音を出す部品が作り直されるので、短い途切れが出ることがある
+        @OptIn(UnstableApi::class)
+        fun setOffload(on: Boolean) {
+            if (offloadOn == on) return
+            log("オフロードを ${if (on) "頼む" else "切る"}(前: $offloadOn)位置${player.currentPosition}ms")
+            offloadOn = on
+            val mode = if (on) TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+                       else TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+            val prefs = TrackSelectionParameters.AudioOffloadPreferences.Builder()
+                .setAudioOffloadMode(mode)
+                .setIsGaplessSupportRequired(false)   // つなぎ目なしは条件にしない
+                .build()
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setAudioOffloadPreferences(prefs)
+                .build()
+            if (isShuffle) OffloadStatus.setRequested(on)
+        }
+
+        // 音の効果を外す
+        fun release() {
+            if (enhancer != null) log("効果(LoudnessEnhancer)を外した")
+            try {
+                enhancer?.release()
+            } catch (e: Exception) {
+            }
+            enhancer = null
+        }
     }
 
     // 次の1曲を選ぶ(DBを読むので IO スレッドで)。
@@ -377,7 +522,7 @@ class PlaybackService : MediaSessionService() {
         endSession(PlayResult.LOST, null, null)   // 途中で止めた = 行方不明
         player.stop()
         player.clearMediaItems()
-        SongMemoryCache.clear()   // メモリに読み込んだ曲も捨てる
+        trimMemory()   // メモリに読み込んだ曲も捨てる(検索からの再生の曲は残す)
     }
 
     // いまの曲が最後なら、次の1曲を選んで足しておく
@@ -395,12 +540,8 @@ class PlaybackService : MediaSessionService() {
     private fun dropPlayed(player: Player) {
         val i = player.currentMediaItemIndex
         if (i > 0) player.removeMediaItems(0, i)
-        // プレイリストに残っている曲(いまの曲・次の曲)以外は、メモリからも捨てる
-        val keep = HashSet<String>()
-        for (j in 0 until player.mediaItemCount) {
-            player.getMediaItemAt(j).localConfiguration?.uri?.toString()?.let { keep += it }
-        }
-        SongMemoryCache.retainOnly(keep)
+        // プレイリストに残っている曲(いまの曲・次の曲。検索からの再生の曲も)以外は、メモリからも捨てる
+        trimMemory()
     }
 
     // ---------- 無音の件の記録用(PlaybackDebugLog.kt。原因が分かったら消す) ----------
@@ -421,13 +562,14 @@ class PlaybackService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     private fun snapshot(player: ExoPlayer): String {
         val am = getSystemService(AudioManager::class.java)
-        val effect = enhancer?.let {
+        val level = shuffleLevel
+        val effect = level?.enhancer?.let {
             try { "あり(有効=${it.enabled} 目標=${it.targetGain}mB)" } catch (e: Exception) { "あり(読めない: $e)" }
         } ?: "なし"
         return "様子: 再生中=${player.isPlaying} 状態=${player.playbackState} 曲=${player.currentMediaItem?.mediaId} " +
             "位置=${player.currentPosition}ms 長さ=${player.duration}ms 音量=${player.volume} " +
             "端末の音量=${am.getStreamVolume(AudioManager.STREAM_MUSIC)}/${am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)} " +
-            "端末が鳴っていると思っているか=${am.isMusicActive} 効果=$effect 頼んでいるオフロード=$offloadOn " +
+            "端末が鳴っていると思っているか=${am.isMusicActive} 効果=$effect 頼んでいるオフロード=${level?.offloadOn} " +
             "セッション=${player.audioSessionId}\n" +
             OffloadStatus.state.value.debugText()
     }
@@ -455,6 +597,11 @@ class PlaybackService : MediaSessionService() {
     private fun endSession(result: Int, positionMs: Long?, durationMs: Long?) {
         val s = playing ?: return
         playing = null
+        closeSession(s, result, positionMs, durationMs)
+    }
+
+    // 1回分の再生を閉じる(シャッフル再生・検索からの再生で共通)。履歴の行に終わり方・c・t を書く
+    private fun closeSession(s: PlaySession, result: Int, positionMs: Long?, durationMs: Long?) {
         val t = durationMs?.takeIf { it > 0 && it != C.TIME_UNSET }?.let { it / 1000.0 }
         val c = if (result == PlayResult.COMPLETE) t else positionMs?.takeIf { it >= 0 }?.let { it / 1000.0 }
         val db = AppDatabase.get(this)
@@ -478,16 +625,21 @@ class PlaybackService : MediaSessionService() {
     // ---------- 再生の出来事への反応 ----------
     private inner class PlayerEvents(private val player: Player) : Player.Listener {
 
+        // シャッフル再生が始まった(再開も)→ 検索からの再生を一時停止する(干渉その2)
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady) searchPlayer?.let { if (it.playWhenReady) it.pause() }
+        }
+
         // 曲が変わった(次の曲に進んだ・最初の曲が入った)
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (mediaItem == null) {
                 // 曲が空になった(画面の[再生破棄]など)→ メモリに読み込んだ曲も全部捨てる
                 endSession(PlayResult.LOST, null, null)   // 再生破棄 = 行方不明
-                SongMemoryCache.clear()
-                releaseEnhancer()
+                trimMemory()   // 検索からの再生の曲は残す
+                shuffleLevel?.release()
                 return
             }
-            applyGain(player, mediaItem)   // この曲の音量にする
+            shuffleLevel?.apply(mediaItem)   // この曲の音量にする
             // 再生履歴: 自動で進んだ・飛ばしたときは onPositionDiscontinuity で始めてある。
             // それ以外(1曲目を入れた・エラーの曲を外して次になった など)は、ここで始める
             if (playing == null || reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
@@ -563,6 +715,9 @@ class PlaybackService : MediaSessionService() {
             val base = super.onConnect(session, controller)
             val sessionCommands = base.availableSessionCommands.buildUpon()
                 .add(SessionCommand(PLAYBACK_CMD_START, Bundle.EMPTY))
+                .add(SessionCommand(PLAYBACK_CMD_PLAY_SONG, Bundle.EMPTY))
+                .add(SessionCommand(PLAYBACK_CMD_SEARCH_PAUSE, Bundle.EMPTY))
+                .add(SessionCommand(PLAYBACK_CMD_SEARCH_RESUME, Bundle.EMPTY))
                 .build()
             val playerCommands = base.availablePlayerCommands.buildUpon()
                 .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
@@ -578,17 +733,30 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction != PLAYBACK_CMD_START) {
-                return super.onCustomCommand(session, controller, customCommand, args)
+            when (customCommand.customAction) {
+                PLAYBACK_CMD_START, PLAYBACK_CMD_PLAY_SONG -> {
+                    // 曲選びは DB を読むので、終わったら結果を返す(それまでは「結果待ち」の入れ物を返しておく)
+                    val isSearch = customCommand.customAction == PLAYBACK_CMD_PLAY_SONG
+                    val songId = args.getLong(PLAYBACK_ARG_SONG_ID, 0L)
+                    val result = SettableFuture.create<SessionResult>()
+                    scope.launch {
+                        val started = if (isSearch) playSearch(songId) else startNew(session.player)
+                        val extras = Bundle().apply { putBoolean(PLAYBACK_RESULT_STARTED, started) }
+                        result.set(SessionResult(SessionResult.RESULT_SUCCESS, extras))
+                    }
+                    return result
+                }
+                PLAYBACK_CMD_SEARCH_PAUSE, PLAYBACK_CMD_SEARCH_RESUME -> {
+                    val sp = searchPlayer
+                    if (sp != null && sp.mediaItemCount > 0) {
+                        if (customCommand.customAction == PLAYBACK_CMD_SEARCH_PAUSE) sp.pause() else sp.play()
+                    }
+                    val done = SettableFuture.create<SessionResult>()
+                    done.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                    return done
+                }
+                else -> return super.onCustomCommand(session, controller, customCommand, args)
             }
-            // 曲選びは DB を読むので、終わったら結果を返す(それまでは「結果待ち」の入れ物を返しておく)
-            val result = SettableFuture.create<SessionResult>()
-            scope.launch {
-                val started = startNew(session.player)
-                val extras = Bundle().apply { putBoolean(PLAYBACK_RESULT_STARTED, started) }
-                result.set(SessionResult(SessionResult.RESULT_SUCCESS, extras))
-            }
-            return result
         }
     }
 }

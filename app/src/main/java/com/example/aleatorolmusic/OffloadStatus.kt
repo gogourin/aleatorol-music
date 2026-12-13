@@ -7,7 +7,7 @@ docs/再生仕様.txt 第9節。
 任せている間は CPU が休めるので、電池が長持ちする(はず。実機で比べる)。
 
 「どこで断られているか」が分かるように、次の4つを出す(通常モードの A・B のデバッグ表示の下):
-  ① 頼んでいるか(音量を上げる曲では切っている)
+  ① 頼んでいるか(音量を上げる曲・mp3・止まってしまった曲では切っている)
   ② 音の出口(AudioTrack)が、実際にオフロードで作られたか ← 一番確かな「使っているか」
   ③ 曲の形式(再生の部品が読み取った形式)
   ④ 端末の答え: いまの出力先(スピーカー・イヤホンなど)で、mp3 と AAC をオフロードできるか(Android に直接たずねる)
@@ -97,7 +97,7 @@ fun askDeviceOffload(): String {
 
 /** デバッグ表示の文(4行) */
 fun OffloadState.debugText(): String {
-    val req = if (requested) "頼んでいる" else "切っている(音量を上げる曲)"
+    val req = if (requested) "頼んでいる" else "切っている(音量を上げる曲・mp3・止まった曲)"
     val track = (trackText ?: "まだ") + if (sleeping) "・CPU 休み中" else ""
     return "オフロード: $req\n" +
         "音の出口: $track\n" +

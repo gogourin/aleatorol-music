@@ -43,6 +43,7 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
 ・お互いに干渉するのは2つだけ:
   検索からの再生が始まる(再開も)→ シャッフル再生を一時停止 / シャッフル再生が始まる(再開も)→ 検索からの再生を一時停止。
 ・検索からの曲は1曲だけ。最後まで流れたら止まる(次の曲は無い)。再生履歴の経路は OTHER(アツさは最後まで再生したときだけ)。
+・シャッフル再生中に検索から流した曲が最後まで流れたら、一時停止したシャッフル再生を再開する(2026-12-13 の開発者の決定)。
 ・音量補正・オフロードは、プレイヤーごとに持つ(AudioLevel)。メモリに読み込んだ曲は、両方のプレイヤーの曲を残す(trimMemory)。
 ・メモリに載せない大きい曲(50MB 超)は、案B: ExoPlayer の読み込みの設定(LoadControl)で、まとめて読ませる。
   「先読みが 1分を切ったら、10分先まで(または 16MB まで)一気に読む」。設定はプレイヤー全体で1つなので、
@@ -125,6 +126,10 @@ private const val REWIND_MIN_PLAYED_MS = 3_000L
 // オフロードに戻したあと、曲を頭から流し直すのは、再生位置がこれより前のときだけ(途中で聞いている曲は戻さない)
 private const val RESTART_AFTER_SWITCH_MAX_MS = 3_000L
 
+// オフロードの見張り(docs/再生仕様.txt 第9節「mp3 で止まる件」):
+// 流すはずなのに、オフロードのまま「読込中」がこれ以上続いたら、その曲だけオフロードを切る(作り直して流れ出す)
+private const val OFFLOAD_STALL_MS = 4_000L
+
 // 再生できない曲が続いたとき、次を試すまでに少し待つ(全部の曲が再生できない場合に、休みなく回り続けないように)
 private const val ERROR_RETRY_DELAY_MS = 300L
 
@@ -145,6 +150,9 @@ class PlaybackService : MediaSessionService() {
     // 検索からの再生のプレイヤー(シャッフル再生とは別。MediaSession にはつながない)と、その再生履歴
     private var searchPlayer: ExoPlayer? = null
     private var searchPlaying: PlaySession? = null
+    // 検索からの再生が、流れていたシャッフル再生を一時停止したか(検索の曲が最後まで流れたら、シャッフル再生を再開する)。
+    // 自分でシャッフル再生を始めた(再開した)ら false に戻す
+    private var resumeShuffleAfterSearch = false
 
     // いま流している1回分の再生(履歴の行と対応)。終わり方が決まったら閉じて null にする
     private var playing: PlaySession? = null
@@ -403,18 +411,28 @@ class PlaybackService : MediaSessionService() {
     private inner class SearchEvents(private val sp: ExoPlayer) : Player.Listener {
         // 再生が始まった(再開も)→ シャッフル再生を一時停止する(干渉その1)
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (playWhenReady) session?.player?.let { if (it.playWhenReady) it.pause() }
+            if (!playWhenReady) return
+            val shuffle = session?.player ?: return
+            if (shuffle.playWhenReady) {
+                shuffle.pause()
+                resumeShuffleAfterSearch = true   // 終わったら再開する(下の STATE_ENDED)
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             if (mediaItem != null) searchLevel?.apply(mediaItem)   // この曲の音量にする
         }
 
-        // 最後まで流れた → 完走で閉じて、止まる(次の曲は無い)
+        // 最後まで流れた → 完走で閉じて、止まる(次の曲は無い)。
+        // シャッフル再生を一時停止させていたなら、再開する(一時停止のあとに再生破棄されていれば、曲が無いので何もしない)
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED && sp.mediaItemCount > 0) {
                 closeSearchSession(PlayResult.COMPLETE, null, sp.duration)
                 stopSearch()
+                if (resumeShuffleAfterSearch) {
+                    resumeShuffleAfterSearch = false
+                    session?.player?.let { if (it.mediaItemCount > 0) it.play() }
+                }
             }
         }
 
@@ -432,6 +450,15 @@ class PlaybackService : MediaSessionService() {
     // 1つのプレイヤーの、音量補正(LoudnessEnhancer)とオフロードの状態。
     // isShuffle = シャッフル再生のプレイヤーか(デバッグ表示 OffloadStatus と記録は、シャッフル再生のものだけ)
     private inner class AudioLevel(private val player: ExoPlayer, private val isShuffle: Boolean) {
+        // オフロードの見張り(OFFLOAD_STALL_MS 待つ処理)。null = 見張っていない
+        private var stallJob: Job? = null
+
+        init {
+            // 再生の様子が変わるたびに、オフロードで止まっていないかを見る
+            player.addListener(object : Player.Listener {
+                override fun onEvents(p: Player, events: Player.Events) = watchStall()
+            })
+        }
         // 音量を上げるときだけ使う、Android の音の効果。上げない曲では外す(null)
         var enhancer: LoudnessEnhancer? = null
             private set
@@ -449,6 +476,14 @@ class PlaybackService : MediaSessionService() {
         fun apply(item: MediaItem) {
             val gainDb = item.mediaMetadata.extras?.getDouble(EXTRA_GAIN_DB, 0.0) ?: 0.0
             log("音量を当てる: 曲${item.mediaId} 足す量${"%.2f".format(gainDb)}dB 位置${player.currentPosition}ms")
+            if (gainDb <= 0.0 && isMp3(item)) {
+                // mp3 はオフロードしない(docs/再生仕様.txt 第9節「mp3 で止まる件」。実機で、オフロードの mp3 が
+                // 曲の頭の「読込中」のまま止まった)。下げるのは player.volume なので、オフロードなしでもふつうに効く
+                release()
+                setOffload(false)
+                player.volume = volumeOfGain(gainDb)
+                return
+            }
             if (gainDb <= 0.0) {
                 // 対策(docs/再生仕様.txt 第9節「無音の不具合」): オフロードに戻るとき、まれに再生位置は進むのに無音になる。
                 // 実機で「曲の頭へ戻すと鳴る(途中へ動かしても鳴らない)」ことが分かったので、
@@ -495,6 +530,33 @@ class PlaybackService : MediaSessionService() {
                 .setAudioOffloadPreferences(prefs)
                 .build()
             if (isShuffle) OffloadStatus.setRequested(on)
+        }
+
+        // 曲のファイルが mp3 か(ファイル名の拡張子で見る。NextSongPicker の itemOf は file:// で入れている)
+        private fun isMp3(item: MediaItem): Boolean =
+            item.localConfiguration?.uri?.lastPathSegment?.lowercase()?.endsWith(".mp3") == true
+
+        // オフロードの見張り。「流すはず(playWhenReady)なのに、オフロードのまま読込中」が OFFLOAD_STALL_MS 続いたら、
+        // この曲だけオフロードを切る(音の出口が作り直されて流れ出す)。次の曲に変わったら apply がまた決め直す
+        private fun watchStall() {
+            val stalled = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING && offloadOn == true
+            if (!stalled) {
+                stallJob?.cancel()
+                stallJob = null
+                return
+            }
+            if (stallJob != null) return   // もう見張っている
+            val item = player.currentMediaItem
+            stallJob = scope.launch {
+                delay(OFFLOAD_STALL_MS)
+                stallJob = null
+                val still = player.playWhenReady && player.playbackState == Player.STATE_BUFFERING &&
+                    offloadOn == true && player.currentMediaItem == item
+                if (still) {
+                    log("オフロードのまま${OFFLOAD_STALL_MS}ms 読込中で止まっていたので、この曲はオフロードを切る(曲${item?.mediaId})")
+                    setOffload(false)
+                }
+            }
         }
 
         // 音の効果を外す
@@ -627,7 +689,9 @@ class PlaybackService : MediaSessionService() {
 
         // シャッフル再生が始まった(再開も)→ 検索からの再生を一時停止する(干渉その2)
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (playWhenReady) searchPlayer?.let { if (it.playWhenReady) it.pause() }
+            if (!playWhenReady) return
+            resumeShuffleAfterSearch = false   // 自分で始めた(再開した)ので、検索の曲が終わっても何もしない
+            searchPlayer?.let { if (it.playWhenReady) it.pause() }
         }
 
         // 曲が変わった(次の曲に進んだ・最初の曲が入った)

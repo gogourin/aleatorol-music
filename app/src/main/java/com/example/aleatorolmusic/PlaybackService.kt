@@ -56,6 +56,7 @@ Media3 の MediaSessionService を継承したクラス。画面(Activity)とは
 ・再生できない曲は飛ばして次へ。何曲続いても止めない。流せる曲が1曲も無ければ止める
 ・「前の曲へ」は作らない(通知などからも使えないようにする)
 */
+import android.content.Context
 import android.content.Intent
 import android.media.audiofx.LoudnessEnhancer
 import androidx.annotation.OptIn
@@ -122,9 +123,6 @@ private const val LOAD_FOR_REBUFFER_MS = 5_000             // 途切れたあと
 private const val REWIND_TO_START_MS = 3_000L
 // ↑ ただし、戻す前の位置がこれより前(始まってすぐ)なら、巻き戻しとはみなさない
 private const val REWIND_MIN_PLAYED_MS = 3_000L
-
-// オフロードに戻したあと、曲を頭から流し直すのは、再生位置がこれより前のときだけ(途中で聞いている曲は戻さない)
-private const val RESTART_AFTER_SWITCH_MAX_MS = 3_000L
 
 // オフロードの見張り(docs/再生仕様.txt 第9節「mp3 で止まる件」):
 // 流すはずなのに、オフロードのまま「読込中」がこれ以上続いたら、その曲だけオフロードを切る(作り直して流れ出す)
@@ -495,16 +493,12 @@ class PlaybackService : MediaSessionService() {
                 return
             }
             if (gainDb <= 0.0) {
-                // 対策(docs/再生仕様.txt 第9節「無音の不具合」): オフロードに戻るとき、まれに再生位置は進むのに無音になる。
-                // 実機で「曲の頭へ戻すと鳴る(途中へ動かしても鳴らない)」ことが分かったので、
-                // 切り替えたら、始まったばかりの今の曲を頭から流し直す。
-                // 流し直す前に音量を 0 にしておくので、最初の一瞬が2回聞こえることはない(曲の頭に短い無音が入るだけ)。
-                // 再生の部品への頼みごと(音量・設定・位置)は、頼んだ順に処理される
-                val restart = offloadOn == false && player.currentPosition < RESTART_AFTER_SWITCH_MAX_MS
-                if (restart) player.volume = 0f
+                // 下げる(または そのまま)の曲は、オフロードで流す。
+                // ※ 以前は「オフロードに戻したら、曲を頭から流し直す」対策(docs/再生仕様.txt 第9節「無音の不具合」)を
+                //   していたが、曲の頭から音がある曲では流し直しがはっきり聞こえて変なので、やめた(開発者の決定 2026-12-13)。
+                //   止まったときの見張り(watchStall)は残している
                 release()
-                setOffload(true)          // 下げる(または そのまま)の曲は、オフロードで流す
-                if (restart) player.seekTo(player.currentMediaItemIndex, 0L)
+                setOffload(true)
                 player.volume = volumeOfGain(gainDb)
                 return
             }
@@ -713,10 +707,35 @@ class PlaybackService : MediaSessionService() {
         val t = durationMs?.takeIf { it > 0 && it != C.TIME_UNSET }?.let { it / 1000.0 }
         val c = if (result == PlayResult.COMPLETE) t else positionMs?.takeIf { it >= 0 }?.let { it / 1000.0 }
         val db = AppDatabase.get(this)
+        val ctx = this
         PlayLogRecorder.launch {
             val id = s.logId
-            if (id > 0) PlayLogRecorder.finish(db, id, result, c, t)
+            if (id <= 0) return@launch
+            val change = PlayLogRecorder.finish(db, id, result, c, t)
+            // アツさが変わったら、デバッグ用の通知(「ありとあらゆるもの」のときだけ。Notifications.kt)。
+            // ほかの設定のときは、曲名も読まずにここで終わる(節電)
+            if (change != null && NotifyStore.level(ctx).debug) notifyHotChange(ctx, db, change)
         }
+    }
+
+    // アツさの変化のデバッグ用の通知: 「アツさ: 曲名」/ 終わり方・b・前 → 後(差)
+    private suspend fun notifyHotChange(ctx: Context, db: AppDatabase, ch: HotChange) {
+        val title = db.songDao().nowPlayingInfo(ch.songId)?.title?.ifBlank { "(無題)" } ?: "(曲ID ${ch.songId})"
+        val how = when (ch.result) {
+            PlayResult.COMPLETE -> "完走"
+            PlayResult.SKIP -> "スキップ"
+            PlayResult.LOST -> "行方不明"
+            PlayResult.START_ONLY -> "開始だけ"
+            else -> "?"
+        }
+        val diff = ch.after - ch.before
+        notifyDebug(
+            ctx,
+            "アツさ: $title",
+            "$how  b = ${"%+.4f".format(ch.b)}\n" +
+                "${"%.4f".format(ch.before)} → ${"%.4f".format(ch.after)}(${"%+.4f".format(diff)})\n" +
+                "曲ID ${ch.songId}"
+        )
     }
 
     // 飛ぶ前の曲(old)の長さ(ミリ秒)。分からなければ null(そのときは DB の長さを使う)。

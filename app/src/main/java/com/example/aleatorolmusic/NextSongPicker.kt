@@ -111,9 +111,8 @@ object NextSongPicker {
         val b = side(MainSlot.B)
         val plan = decideDrawPlan(a, bags.a.weight, b, bags.b.weight)
         val stage = if (plan is DrawPlan.All) ShuffleStage.ALL else ShuffleStage.BAGS
-        if (NotifyStore.level(context).debug) {
-            notifyError(context, "再生開始", "${plan.describe()}選びます。")
-        }
+        // デバッグ用の通知(「ありとあらゆるもの」のときだけ出る。Notifications.kt)
+        notifyDebug(context, "再生開始", "${plan.describe()}選びます。")
         return ShuffleSession(plan, stage)
     }
 
@@ -166,7 +165,7 @@ object NextSongPicker {
                 "${title}はファイルが見つかりませんでした",
                 if (debug) "曲ID ${drawn.id}\nファイル: ${file?.path ?: "(場所が決まっていない)"}" else ""
             )
-            if (!onMissing(context, session, drawn.id, debug)) {
+            if (!onMissing(context, session, drawn.id)) {
                 session.exhausted = true
                 return null
             }
@@ -174,7 +173,7 @@ object NextSongPicker {
     }
 
     // ファイルが見つからなかったあとの処理。続けて選んでよければ true、流せる曲が無ければ false
-    private suspend fun onMissing(context: Context, session: ShuffleSession, id: Long, debug: Boolean): Boolean {
+    private suspend fun onMissing(context: Context, session: ShuffleSession, id: Long): Boolean {
         if (session.stage == ShuffleStage.EXISTING) {
             // ファイルがある曲だけから選んでいた(調べたあとに消えた)→ その曲を外す
             val plan = session.plan as? DrawPlan.One ?: return false
@@ -204,7 +203,7 @@ object NextSongPicker {
             notifyError(context, "再生できるファイルがありません", "再生を止めます。")
             return false
         }
-        if (debug) notifyError(context, "ファイルがある曲だけから選びます", "${existing.size} 曲")
+        notifyDebug(context, "ファイルがある曲だけから選びます", "${existing.size} 曲")   // デバッグ用の通知
         session.plan = DrawPlan.One(existing, "ファイルがある曲")
         session.stage = ShuffleStage.EXISTING
         return true

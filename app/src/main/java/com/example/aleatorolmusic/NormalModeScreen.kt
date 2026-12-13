@@ -4,12 +4,15 @@ package com.example.aleatorolmusic
 見た目はあとで整える(まず中身だけ。開発者の決定 2026-12-13)。
 
 上から:
-  曲名・表示作者(いま流れている曲。停止中は出さない)… 押すと曲の情報のカード(InfoCard.kt)
+  曲名・表示作者(いま流れている曲)… 押すと曲の情報のカード(InfoCard.kt)。
+    停止中は文字を出さないが、場所(曲名2行・作者1行ぶんの高さ)は空けておく
+    (再生が始まったときに、下の入力欄がずれないように。開発者の決定 2026-12-13)
   A の中身(再生バッグ。1行の入力欄)
   A の出やすさ(0 以上の整数)
   (少し間)
   B の中身・B の出やすさ
   通知設定(皆無 / なし / 曲名と作者のみ / 曲名と作者と歌詞 / ありとあらゆるもの(デバッグ用))
+    … 楽曲情報編集の「音量」と同じ、丸いボタン(ラジオボタン)で1つ選ぶ
   デバッグ用の表示とボタン(オフロードの状態・無音の記録・交互モード。いずれ消す)
 
 A・B の中身と出やすさは、書いたらすぐ保存する(MainBagsStore.kt)。再生に効くのは、次の再生開始から(第5節)。
@@ -29,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -40,8 +44,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -50,6 +56,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+
+/** 曲名の文字の大きさ(前は 18sp。もう少し大きく。開発者の決定 2026-12-13) */
+private val TITLE_SIZE = 22.sp
+/** 表示作者の文字の大きさ */
+private val AUTHOR_SIZE = 14.sp
 
 /**
  * 通常モードの画面。他のモードのときも、画面に出さないまま組み立てられ続ける。
@@ -83,27 +94,39 @@ fun NormalModeScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             // ---------- 曲名・表示作者(押すと曲の情報のカード) ----------
-            if (nowSongId != null && nowPlaying != null) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .clickable { cardOpen = true }
-                        .padding(vertical = 4.dp)
-                ) {
-                    Text(
-                        nowPlaying.title.ifEmpty { "(無題)" },
-                        color = AppColors.White,
-                        fontSize = 18.sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        nowPlaying.displayAuthor.ifEmpty { "(作者なし)" },
-                        color = AppColors.White,
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            // 停止中も、この場所は空けておく。やり方: 見えない「見本の文字」(曲名2行・作者1行)を
+            // いつも置いて高さを決め、その上に本物の文字を重ねる。
+            // 曲名がもっと短くても、場所はいつも「2行+1行」ぶん(曲が変わるたびにずれないように)
+            val playing = nowSongId != null && nowPlaying != null
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    // 曲が流れているときだけ押せる(停止中は何もない場所なので押せない)
+                    .then(if (playing) Modifier.clickable { cardOpen = true } else Modifier)
+                    .padding(vertical = 4.dp)
+            ) {
+                // 見えない見本(色を透明にした、2行の曲名と1行の作者)。高さを決めるだけ
+                Column {
+                    Text("\n", color = Color.Transparent, fontSize = TITLE_SIZE, maxLines = 2)
+                    Text("", color = Color.Transparent, fontSize = AUTHOR_SIZE, maxLines = 1)
+                }
+                if (nowSongId != null && nowPlaying != null) {   // = playing(こう書くと nowPlaying を null でないものとして使える)
+                    Column {
+                        Text(
+                            nowPlaying.title.ifEmpty { "(無題)" },
+                            color = AppColors.PureWhite,   // 曲名は純白(試し。開発者の決定 2026-12-13。戻すかも)
+                            fontSize = TITLE_SIZE,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            nowPlaying.displayAuthor.ifEmpty { "(作者なし)" },
+                            color = AppColors.White,
+                            fontSize = AUTHOR_SIZE,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -115,14 +138,10 @@ fun NormalModeScreen(
 
             // ---------- 通知設定 ----------
             Text("通知設定", color = AppColors.White, fontSize = 14.sp, modifier = Modifier.padding(top = 20.dp, bottom = 4.dp))
+            // 楽曲情報編集の「音量」と同じ丸いボタン(RadioRow。SongEditParts.kt)で1つ選ぶ。
             // 皆無・ありとあらゆるものは、あとで「選びにくく」する(docs/通常モード仕様.txt 第6節)
             for (level in NotifyLevel.values()) {
-                AppButton(
-                    (if (level == notifyLevel) "● " else "") + level.label,
-                    { NotifyStore.set(context, level) },
-                    Modifier.padding(top = 4.dp),
-                    compact = true
-                )
+                RadioRow(level.label, level == notifyLevel) { NotifyStore.set(context, level) }
             }
 
             // ---------- デバッグ用(いずれ消す) ----------
@@ -171,10 +190,15 @@ private fun BagSlotFields(slot: MainSlot, bag: MainBag) {
     )
 }
 
-/** 1行の入力欄 */
+/**
+ * 1行の入力欄。
+ * キーボードの「完了」を押したら、フォーカスを外す(キーボードが閉じて、カーソルも消える)。
+ * 戻るボタンなどでキーボードを閉じたときは、KeyboardFocus.kt がフォーカスを外す
+ */
 @Composable
 private fun OneLineField(value: String, onValueChange: (String) -> Unit, keyboardType: KeyboardType) {
     val shape = RoundedCornerShape(4.dp)
+    val focusManager = LocalFocusManager.current
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -182,6 +206,7 @@ private fun OneLineField(value: String, onValueChange: (String) -> Unit, keyboar
         textStyle = TextStyle(color = AppColors.White, fontSize = 16.sp),
         cursorBrush = SolidColor(AppColors.White),
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
         modifier = Modifier
             .fillMaxWidth()
             .background(AppColors.Black, shape)

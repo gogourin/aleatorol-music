@@ -188,7 +188,10 @@ fun MusicPlayerScreen() {
         permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    
+
+    // キーボードを閉じたら、入力欄のフォーカスも外す(カーソルが残らないように。KeyboardFocus.kt)
+    ClearFocusWhenKeyboardCloses()
+
     /**
      * 「モードを切り替えて、メニューを閉じる」という操作。
      */

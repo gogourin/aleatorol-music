@@ -15,8 +15,9 @@ package com.example.aleatorolmusic
      読めなければ(構文エラーなど)黙って飛ばす。読めたら評価して、1 に無い曲を並べ順どおりに後ろへ足す
   3. 「計算中…」を消して、ページ数を出す
 
-一覧の1行(カード): 左の鉛筆 = 修正画面 / 右の ▶ = この曲を流す(流れている曲なら ⏸ = 一時停止)/
-                    カード = 楽曲情報表示画面(まだ作っていない)
+一覧の1行: カードの左の鉛筆 = 修正画面 / カードの中の右の ▶ = 検索からの再生(流れている曲なら ⏸ = 一時停止)/
+            カード = 楽曲情報表示画面(まだ作っていない)。カードの色は「青い再生バッグ」と同じ(LibraryScreen.kt の BagRow)
+検索からの再生は、シャッフル再生とは別のプレイヤー(PlaybackService.kt)。画面下の3つのボタンでは動かない。
 状態は、この関数が全部持つ(他のモードへ移っても、組み立てたまま残るので、検索結果は消えない)。
 */
 import android.content.Context
@@ -27,12 +28,17 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
@@ -51,6 +57,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -80,6 +88,17 @@ import kotlinx.coroutines.withContext
 
 /** 1ページの曲数 */
 private const val SEARCH_PAGE_SIZE = 10
+
+/** 入力欄の高さの目安(上の段のアイコンを、入力欄の高さの真ん中に置くのに使う) */
+private val FIELD_HEIGHT = 46.dp
+/** 入力欄の上の余白(ここまで上のアイコンの当たり判定に含める。メニューの1段目には被らない) */
+private val FIELD_TOP_GAP = 8.dp
+/** 上の段のアイコンの当たり判定を、下の「検索の種類」の文字の真ん中あたりで止めるための余白 */
+private val ICON_HIT_BOTTOM_CUT = 12.dp
+
+/** 曲のカードの色(「青い再生バッグ」と同じ。LibraryScreen.kt の BagRow) */
+private val CardFill = lerp(AppColors.Black, AppColors.DarkBlue, 0.35f)
+private val CardLine = AppColors.Blue
 
 /** 並べ順を覚えておく場所(SharedPreferences) */
 private const val SEARCH_PREFS = "aleatorol_search"
@@ -156,6 +175,8 @@ fun SearchScreen(
     val runCounter = remember { intArrayOf(0) }
     // ページを変えたら、一覧を先頭から出す
     val listState = remember(pageIndex, searchedText) { LazyListState() }
+    // 検索からの再生の今の様子(PlaybackService が入れる。PlayerConnection.kt の SearchPlayback)
+    val searchNow by SearchPlayback.now.collectAsState()
 
     // 一覧に出す全部(普通の検索 → 再生バッグ語の順)
     val textIds = remember(textHits) { textHits.map { it.songId }.toHashSet() }
@@ -251,39 +272,47 @@ fun SearchScreen(
             .padding(top = contentPadding.calculateTopPadding())
     ) {
         // ---------- 上の段: 切り替え・入力欄・🔍・並べ順 ----------
+        // 切り替えと🔍は、ボタンの形にしないアイコンだけ。当たり判定は四角で、
+        // 左右は隣と被らないところまで、上はメニューの1段目の下まで、下は「検索の種類」の文字の真ん中あたりまで
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .height(IntrinsicSize.Min)
         ) {
-            IconCircle(kind.icon, kind.label) {
+            TopIcon(kind.icon, kind.label) {
                 kind = kind.next()
                 message = null
             }
-            SearchField(
-                value = query,
-                onValueChange = { query = it },
-                onSearch = { runSearch() },
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 6.dp)
-            )
-            IconCircle(Icons.Default.Search, "検索") { runSearch() }
-            Box(Modifier.padding(start = 6.dp)) {
-                AppButton(
-                    "${sortKey.label}${if (sortKey == SearchSortKey.RANDOM) "" else if (sortAsc) "↑" else "↓"}",
-                    { sortOpen = !sortOpen },
-                    compact = true
+            Column(Modifier.weight(1f)) {
+                Spacer(Modifier.height(FIELD_TOP_GAP))
+                SearchField(
+                    value = query,
+                    onValueChange = { query = it },
+                    onSearch = { runSearch() },
+                    // 高さを FIELD_HEIGHT にそろえる(左右のアイコンが、入力欄の真ん中に来るように。文字が大きい設定なら伸びる)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = FIELD_HEIGHT)
+                )
+                Text(
+                    "検索の種類: ${kind.label}(左のアイコンで切り替え)",
+                    color = AppColors.DarkWhite,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 4.dp)
                 )
             }
+            TopIcon(Icons.Default.Search, "検索") { runSearch() }
+            Column(Modifier.padding(end = 8.dp)) {
+                Spacer(Modifier.height(FIELD_TOP_GAP))
+                Box(Modifier.height(FIELD_HEIGHT), contentAlignment = Alignment.Center) {
+                    AppButton(
+                        "${sortKey.label}${if (sortKey == SearchSortKey.RANDOM) "" else if (sortAsc) "↑" else "↓"}",
+                        { sortOpen = !sortOpen },
+                        compact = true
+                    )
+                }
+            }
         }
-        Text(
-            "検索の種類: ${kind.label}(左のボタンで切り替え)",
-            color = AppColors.DarkWhite,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 16.dp)
-        )
 
         // ---------- 並べ順の選択(右上のボタンで開く) ----------
         if (sortOpen) {
@@ -326,23 +355,25 @@ fun SearchScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
+                .padding(end = 16.dp),   // 左は鉛筆の当たり判定が端まで使えるように、余白なし
             // 一覧の末尾に、下の再生ボタンの分の余白をつける(曲がボタンの裏まで動ける)
             contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding())
         ) {
             items(pageRows, key = { it.songId }) { row ->
-                val isCurrent = player.songId == row.songId
+                // ▶ / ⏸ は、検索からの再生だけを見る(シャッフル再生の曲とは関係ない)
+                val isCurrent = searchNow.songId == row.songId
+                val isPlaying = isCurrent && searchNow.playWhenReady
                 SearchSongCard(
                     row = row,
-                    playing = isCurrent && player.playWhenReady,
+                    playing = isPlaying,
                     onEdit = { editingId = row.songId },
                     onOpen = {
                         Toast.makeText(context, "楽曲情報表示画面は、まだ作っていません", Toast.LENGTH_SHORT).show()
                     },
                     onPlayPause = {
                         when {
-                            isCurrent && player.playWhenReady -> player.pause()
-                            isCurrent -> player.resume()
+                            isPlaying -> player.searchPause()
+                            isCurrent -> player.searchResume()
                             else -> player.playSong(row.songId) {
                                 Toast.makeText(context, "この曲は再生できません", Toast.LENGTH_SHORT).show()
                             }
@@ -358,20 +389,26 @@ fun SearchScreen(
 // 部品
 // ============================================================
 
-/** 丸いアイコンのボタン(検索の種類の切り替え・🔍) */
+/**
+ * 上の段のアイコン(検索の種類の切り替え・🔍)。ボタンの形にしない。
+ * 当たり判定は四角で、上の段の高さいっぱい(下だけ「検索の種類」の文字の真ん中あたりで止める)。
+ * アイコンは入力欄の高さの真ん中に置く
+ */
 @Composable
-private fun IconCircle(icon: ImageVector, description: String, onClick: () -> Unit) {
-    val shape = RoundedCornerShape(percent = 50)
+private fun TopIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
     Box(
         Modifier
-            .size(44.dp)
-            .clip(shape)
-            .background(AppColors.DarkBlue)
-            .border(2.dp, AppColors.Blue, shape)
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center
+            .width(52.dp)
+            .fillMaxHeight()
+            .padding(bottom = ICON_HIT_BOTTOM_CUT)
+            .clickable { onClick() }
     ) {
-        Icon(icon, contentDescription = description, tint = AppColors.White)
+        Column(Modifier.align(Alignment.TopCenter)) {
+            Spacer(Modifier.height(FIELD_TOP_GAP))
+            Box(Modifier.height(FIELD_HEIGHT), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = description, tint = AppColors.White)
+            }
+        }
     }
 }
 
@@ -467,7 +504,10 @@ private fun extraLine(hit: TextHit): AnnotatedString? {
     }
 }
 
-/** 一覧の1行。左に鉛筆(修正画面)、右に ▶ / ⏸、カードを押すと楽曲情報表示画面(まだ無い) */
+/**
+ * 一覧の1行。カードの左に鉛筆(修正画面)、カードの中の右に ▶ / ⏸、カードを押すと楽曲情報表示画面(まだ無い)。
+ * 鉛筆と ▶ / ⏸ の当たり判定は、行の高さいっぱい(上下に少し外れても押せるように)
+ */
 @Composable
 private fun SearchSongCard(
     row: SearchRow,
@@ -476,7 +516,7 @@ private fun SearchSongCard(
     onOpen: () -> Unit,
     onPlayPause: () -> Unit
 ) {
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(6.dp)
     val title: AnnotatedString
     val author: AnnotatedString
     val extra: AnnotatedString?
@@ -495,44 +535,52 @@ private fun SearchSongCard(
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .clip(shape)
-            .background(AppColors.DarkBlue)
-            .border(2.dp, AppColors.Blue, shape)
-            .clickable { onOpen() }
-            .padding(vertical = 8.dp, horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .height(IntrinsicSize.Min)
     ) {
-        // 鉛筆(情報追加モードのアイコンと同じ形)
+        // 鉛筆(情報追加モードのアイコンと同じ形)。カードの外の左。当たり判定は、行の高さいっぱい(カードの間のすき間も)
         Box(
             Modifier
-                .size(40.dp)
+                .width(48.dp)
+                .fillMaxHeight()
                 .clickable { onEdit() },
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.Default.Edit, contentDescription = "修正", tint = AppColors.White)
         }
-        Column(
+        // カード(青い再生バッグの色)
+        Row(
             Modifier
                 .weight(1f)
-                .padding(horizontal = 4.dp)
+                .fillMaxHeight()
+                .padding(vertical = 4.dp)
+                .clip(shape)
+                .background(CardFill)
+                .border(2.dp, CardLine, shape)
+                .clickable { onOpen() }
         ) {
-            Text(title, color = AppColors.White, fontSize = 16.sp)
-            Text(author, color = AppColors.White, fontSize = 13.sp)
-            if (extra != null) Text(extra, color = AppColors.DarkWhite, fontSize = 12.sp)
-        }
-        // ▶ / ⏸
-        Box(
-            Modifier
-                .size(44.dp)
-                .clickable { onPlayPause() },
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (playing) "一時停止" else "この曲を流す",
-                tint = AppColors.White
-            )
+            Column(
+                Modifier
+                    .weight(1f)
+                    .padding(start = 12.dp, top = 8.dp, bottom = 8.dp)
+            ) {
+                Text(title, color = AppColors.White, fontSize = 16.sp)
+                Text(author, color = AppColors.White, fontSize = 13.sp)
+                if (extra != null) Text(extra, color = AppColors.DarkWhite, fontSize = 12.sp)
+            }
+            // ▶ / ⏸。当たり判定は、カードの高さいっぱい
+            Box(
+                Modifier
+                    .width(52.dp)
+                    .fillMaxHeight()
+                    .clickable { onPlayPause() },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (playing) "一時停止" else "この曲を流す",
+                    tint = AppColors.White
+                )
+            }
         }
     }
 }

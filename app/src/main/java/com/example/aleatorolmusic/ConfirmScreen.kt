@@ -50,8 +50,11 @@ import androidx.compose.ui.platform.LocalFocusManager
 // 新しいページを抽選したあと、次の抽選ができるようになるまでの時間(連打で抽選を連発させない)
 private const val PAGE_COOLDOWN_MILLIS = 400L
 
-// 確認済みの行の色(グレーアウト = 黒に寄せた暗い青)
-private val DoneFill = lerp(AppColors.Black, AppColors.DarkBlue, 0.4f)
+// 行の色。ふつうの行は「青い再生バッグ」と同じ(LibraryScreen.kt の BagRow。2026-12-13 から。
+// 広いボタンが並ぶと目に悪いため)。確認済みの行は、それをさらに黒に寄せてグレーアウトする
+private val CardFill = lerp(AppColors.Black, AppColors.DarkBlue, 0.35f)
+private val CardLine = AppColors.Blue
+private val DoneFill = lerp(AppColors.Black, AppColors.DarkBlue, 0.15f)
 private val DoneBorder = lerp(AppColors.Black, AppColors.Blue, 0.4f)
 
 // ============================================================
@@ -354,8 +357,8 @@ private fun ConfirmSongCard(song: Song, isDone: Boolean, onClick: () -> Unit) {
             .fillMaxWidth()
             .padding(vertical = 4.dp)
             .clip(shape)
-            .background(if (isDone) DoneFill else AppColors.DarkBlue)
-            .border(2.dp, if (isDone) DoneBorder else AppColors.Blue, shape)
+            .background(if (isDone) DoneFill else CardFill)
+            .border(2.dp, if (isDone) DoneBorder else CardLine, shape)
             .clickable { onClick() }
             .padding(12.dp),
         verticalAlignment = Alignment.CenterVertically

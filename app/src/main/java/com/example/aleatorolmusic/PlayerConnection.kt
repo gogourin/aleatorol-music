@@ -3,7 +3,9 @@ package com.example.aleatorolmusic
 画面側の、再生の窓口(docs/再生仕様.txt 第4節)。
 ・Media3 の MediaController で、再生の本体(PlaybackService.kt)につなぐ
 ・「曲があるか」「再生中か(再生するつもりか)」「いまの曲のID」を、Compose の状態として画面に渡す
-・ボタンが押されたら、本体に「新しく始める / 一時停止 / 再開 / 次へ / やめる / この1曲を流す(検索モード)」を頼む
+・ボタンが押されたら、本体に「新しく始める / 一時停止 / 再開 / 次へ / やめる」を頼む(どれもシャッフル再生だけ)
+・検索モードの ▶ / ⏸ は、検索からの再生(シャッフル再生とは別のプレイヤー)を頼む(playSong・searchPause・searchResume)。
+  検索からの再生の状態は、本体が SearchPlayback に入れる(同じプロセスなので、MediaController を通さない)
 
 画面は、この状態を見て表示を変えるだけ。本当の再生状態は本体が持っている
 (画面を閉じても、本体は鳴り続ける。画面を開き直したら、つなぎ直して状態を読み直す)。
@@ -18,12 +20,21 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+
+/** 検索からの再生の今の様子。songId = 流している(一時停止中も)曲、無ければ null / playWhenReady = 再生中か */
+data class SearchNow(val songId: Long?, val playWhenReady: Boolean)
+
+/** 検索からの再生の状態の置き場(書くのは PlaybackService、読むのは SearchScreen) */
+object SearchPlayback {
+    val now = MutableStateFlow(SearchNow(null, false))
+}
 
 class PlayerConnection(private val context: Context) {
 
@@ -119,19 +130,22 @@ class PlayerConnection(private val context: Context) {
         controller?.play()
     }
 
-    // スキップ: 次の1曲へ(本体が、いつも次の1曲を用意している)。
-    // 検索からの単曲で次が無いときは、本体が止める(PlaybackService.kt の skip)
+    // スキップ: 次の1曲へ(本体が、いつも次の1曲を用意している)
     fun skip() {
-        controller?.sendCustomCommand(SessionCommand(PLAYBACK_CMD_SKIP, Bundle.EMPTY), Bundle.EMPTY)
+        controller?.seekToNextMediaItem()
     }
 
-    // 再生破棄: 再生をやめて、停止の状態に戻す(通知も消える)。
-    // 検索からの単曲を流している間は、止めていたシャッフルの曲だけを捨てる(本体の discard)
+    // 再生破棄: 再生をやめて、停止の状態に戻す(通知も消える)
     fun discard() {
-        controller?.sendCustomCommand(SessionCommand(PLAYBACK_CMD_DISCARD, Bundle.EMPTY), Bundle.EMPTY)
+        controller?.let {
+            it.stop()
+            it.clearMediaItems()
+        }
     }
 
-    // 検索モードの単曲再生: この1曲を流す(PlaybackService.kt の playSingle)。
+    // ---------- 検索からの再生(シャッフル再生とは別) ----------
+
+    // この1曲を流す(本体の playSearch。始まるとシャッフル再生は一時停止される)。
     // 流せなかった(曲が無い・ファイルの場所が分からない)ら onFail を呼ぶ
     fun playSong(songId: Long, onFail: () -> Unit) {
         val c = controller ?: return
@@ -145,6 +159,16 @@ class PlayerConnection(private val context: Context) {
             }
             if (!started) onFail()
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    // 検索からの再生を一時停止
+    fun searchPause() {
+        controller?.sendCustomCommand(SessionCommand(PLAYBACK_CMD_SEARCH_PAUSE, Bundle.EMPTY), Bundle.EMPTY)
+    }
+
+    // 検索からの再生を再開(始まるとシャッフル再生は一時停止される)
+    fun searchResume() {
+        controller?.sendCustomCommand(SessionCommand(PLAYBACK_CMD_SEARCH_RESUME, Bundle.EMPTY), Bundle.EMPTY)
     }
 }
 

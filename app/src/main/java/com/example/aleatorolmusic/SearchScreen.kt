@@ -15,7 +15,7 @@ package com.example.aleatorolmusic
      読めなければ(構文エラーなど)黙って飛ばす。読めたら評価して、1 に無い曲を並べ順どおりに後ろへ足す
   3. 「計算中…」を消して、ページ数を出す
 
-一覧の1行: カードの左の鉛筆 = 修正画面 / カードの中の右の ▶ = 検索からの再生(流れている曲なら ⏸ = 一時停止)/
+一覧の1行: カードの左の鉛筆 = 修正画面 / カードの右の ▶ = 検索からの再生(流れている曲なら ⏸ = 一時停止)/
             カード = 楽曲情報表示画面(まだ作っていない)。カードの色は「青い再生バッグ」と同じ(LibraryScreen.kt の BagRow)
 検索からの再生は、シャッフル再生とは別のプレイヤー(PlaybackService.kt)。画面下の3つのボタンでは動かない。
 状態は、この関数が全部持つ(他のモードへ移っても、組み立てたまま残るので、検索結果は消えない)。
@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -70,6 +72,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
@@ -78,6 +81,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -95,6 +99,8 @@ private val FIELD_HEIGHT = 46.dp
 private val FIELD_TOP_GAP = 8.dp
 /** 上の段のアイコンの当たり判定を、下の「検索の種類」の文字の真ん中あたりで止めるための余白 */
 private val ICON_HIT_BOTTOM_CUT = 12.dp
+/** 上の段のアイコン(検索の種類・🔍)の当たり判定の幅 */
+private val TOP_ICON_WIDTH = 52.dp
 
 /** 曲のカードの色(「青い再生バッグ」と同じ。LibraryScreen.kt の BagRow) */
 private val CardFill = lerp(AppColors.Black, AppColors.DarkBlue, 0.35f)
@@ -153,6 +159,8 @@ fun SearchScreen(
     val db = remember { AppDatabase.get(context) }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
+    // 「検索の種類: …」の文字に使える幅(入力欄の左端から、画面の右端の少し手前まで。🔍の下にはみ出してよい)
+    val kindTextMaxWidth = LocalConfiguration.current.screenWidthDp.dp - TOP_ICON_WIDTH - 8.dp
 
     // ---------- 状態 ----------
     var kind by remember { mutableStateOf(SearchKind.NORMAL) }
@@ -294,11 +302,19 @@ fun SearchScreen(
                         .fillMaxWidth()
                         .heightIn(min = FIELD_HEIGHT)
                 )
+                // 入力欄の幅では折り返さず、右の🔍の下まで1行で出す(🔍の当たり判定が上に重なるが、この文字は押さないので構わない)。
+                // wrapContentWidth(unbounded = true) = 入力欄の列の幅を超えてよい / widthIn = ただし画面の右端の手前まで
                 Text(
                     "検索の種類: ${kind.label}(左のアイコンで切り替え)",
                     color = AppColors.DarkWhite,
                     fontSize = 12.sp,
-                    modifier = Modifier.padding(vertical = 4.dp)
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .wrapContentWidth(Alignment.Start, unbounded = true)
+                        .widthIn(max = kindTextMaxWidth)
+                        .padding(vertical = 4.dp)
                 )
             }
             TopIcon(Icons.Default.Search, "検索") { runSearch() }
@@ -354,8 +370,7 @@ fun SearchScreen(
             state = listState,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .padding(end = 16.dp),   // 左は鉛筆の当たり判定が端まで使えるように、余白なし
+                .fillMaxWidth(),   // 左右の余白なし(鉛筆と ▶ / ⏸ の当たり判定が、画面の端まで使えるように)
             // 一覧の末尾に、下の再生ボタンの分の余白をつける(曲がボタンの裏まで動ける)
             contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding())
         ) {
@@ -398,7 +413,7 @@ fun SearchScreen(
 private fun TopIcon(icon: ImageVector, description: String, onClick: () -> Unit) {
     Box(
         Modifier
-            .width(52.dp)
+            .width(TOP_ICON_WIDTH)
             .fillMaxHeight()
             .padding(bottom = ICON_HIT_BOTTOM_CUT)
             .clickable { onClick() }
@@ -505,7 +520,7 @@ private fun extraLine(hit: TextHit): AnnotatedString? {
 }
 
 /**
- * 一覧の1行。カードの左に鉛筆(修正画面)、カードの中の右に ▶ / ⏸、カードを押すと楽曲情報表示画面(まだ無い)。
+ * 一覧の1行。カードの左に鉛筆(修正画面)、カードの右に ▶ / ⏸(どちらもカードの外)、カードを押すと楽曲情報表示画面(まだ無い)。
  * 鉛筆と ▶ / ⏸ の当たり判定は、行の高さいっぱい(上下に少し外れても押せるように)
  */
 @Composable
@@ -561,26 +576,26 @@ private fun SearchSongCard(
             Column(
                 Modifier
                     .weight(1f)
-                    .padding(start = 12.dp, top = 8.dp, bottom = 8.dp)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text(title, color = AppColors.White, fontSize = 16.sp)
                 Text(author, color = AppColors.White, fontSize = 13.sp)
                 if (extra != null) Text(extra, color = AppColors.DarkWhite, fontSize = 12.sp)
             }
-            // ▶ / ⏸。当たり判定は、カードの高さいっぱい
-            Box(
-                Modifier
-                    .width(52.dp)
-                    .fillMaxHeight()
-                    .clickable { onPlayPause() },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (playing) "一時停止" else "この曲を流す",
-                    tint = AppColors.White
-                )
-            }
+        }
+        // ▶ / ⏸。カードの外の右。当たり判定は、行の高さいっぱい(カードの間のすき間も)
+        Box(
+            Modifier
+                .width(48.dp)
+                .fillMaxHeight()
+                .clickable { onPlayPause() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (playing) "一時停止" else "この曲を流す",
+                tint = AppColors.White
+            )
         }
     }
 }

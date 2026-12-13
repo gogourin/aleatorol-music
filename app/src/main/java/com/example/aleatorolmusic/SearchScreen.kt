@@ -16,7 +16,7 @@ package com.example.aleatorolmusic
   3. 「計算中…」を消して、ページ数を出す
 
 一覧の1行: カードの左の鉛筆 = 修正画面 / カードの右の ▶ = 検索からの再生(流れている曲なら ⏸ = 一時停止)/
-            カード = 楽曲情報表示画面(まだ作っていない)。カードの色は「青い再生バッグ」と同じ(LibraryScreen.kt の BagRow)
+            カード = 曲の情報のカード(InfoCard.kt。通常モードの曲名と同じもの。中身はまだ作っていない)。カードの色は「青い再生バッグ」と同じ(LibraryScreen.kt の BagRow)
 検索からの再生は、シャッフル再生とは別のプレイヤー(PlaybackService.kt)。画面下の3つのボタンでは動かない。
 状態は、この関数が全部持つ(他のモードへ移っても、組み立てたまま残るので、検索結果は消えない)。
 */
@@ -82,6 +82,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -152,6 +153,7 @@ private fun saveSort(context: Context, key: SearchSortKey, ascending: Boolean) {
 @Composable
 fun SearchScreen(
     contentPadding: PaddingValues,
+    bottomBar: Dp,   // 下のバーの高さ(曲の情報のカードで、ここより上を暗くする)
     player: PlayerConnection,
     active: Boolean
 ) {
@@ -175,6 +177,7 @@ fun SearchScreen(
     var editingId by remember { mutableStateOf<Long?>(null) }            // 修正画面を開いている曲
     var savedInEdit by remember { mutableStateOf(false) }                // 修正画面で保存したか(閉じたら検索し直す)
     var sortOpen by remember { mutableStateOf(false) }                   // 並べ順の選択を開いているか
+    var infoSongId by remember { mutableStateOf<Long?>(null) }           // 曲の情報のカードを出している曲(出していなければ null)
     val initialSort = remember { loadSort(context) }
     var sortKey by remember { mutableStateOf(initialSort.first) }
     var sortAsc by remember { mutableStateOf(initialSort.second) }
@@ -273,130 +276,139 @@ fun SearchScreen(
         return
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .background(AppColors.Black)
-            .padding(top = contentPadding.calculateTopPadding())
-    ) {
-        // ---------- 上の段: 切り替え・入力欄・🔍・並べ順 ----------
-        // 切り替えと🔍は、ボタンの形にしないアイコンだけ。当たり判定は四角で、
-        // 左右は隣と被らないところまで、上はメニューの1段目の下まで、下は「検索の種類」の文字の真ん中あたりまで
-        Row(
+    Box(Modifier.fillMaxSize()) {
+        Column(
             Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min)
+                .fillMaxSize()
+                .background(AppColors.Black)
+                .padding(top = contentPadding.calculateTopPadding())
         ) {
-            TopIcon(kind.icon, kind.label) {
-                kind = kind.next()
-                message = null
+            // ---------- 上の段: 切り替え・入力欄・🔍・並べ順 ----------
+            // 切り替えと🔍は、ボタンの形にしないアイコンだけ。当たり判定は四角で、
+            // 左右は隣と被らないところまで、上はメニューの1段目の下まで、下は「検索の種類」の文字の真ん中あたりまで
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
+            ) {
+                TopIcon(kind.icon, kind.label) {
+                    kind = kind.next()
+                    message = null
+                }
+                Column(Modifier.weight(1f)) {
+                    Spacer(Modifier.height(FIELD_TOP_GAP))
+                    SearchField(
+                        value = query,
+                        onValueChange = { query = it },
+                        onSearch = { runSearch() },
+                        // 高さを FIELD_HEIGHT にそろえる(左右のアイコンが、入力欄の真ん中に来るように。文字が大きい設定なら伸びる)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = FIELD_HEIGHT)
+                    )
+                    // 入力欄の幅では折り返さず、右の🔍の下まで1行で出す(🔍の当たり判定が上に重なるが、この文字は押さないので構わない)。
+                    // wrapContentWidth(unbounded = true) = 入力欄の列の幅を超えてよい / widthIn = ただし画面の右端の手前まで
+                    Text(
+                        "検索の種類: ${kind.label}(左のアイコンで切り替え)",
+                        color = AppColors.DarkWhite,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .wrapContentWidth(Alignment.Start, unbounded = true)
+                            .widthIn(max = kindTextMaxWidth)
+                            .padding(vertical = 4.dp)
+                    )
+                }
+                TopIcon(Icons.Default.Search, "検索") { runSearch() }
+                Column(Modifier.padding(end = 8.dp)) {
+                    Spacer(Modifier.height(FIELD_TOP_GAP))
+                    Box(Modifier.height(FIELD_HEIGHT), contentAlignment = Alignment.Center) {
+                        AppButton(
+                            "${sortKey.label}${if (sortKey == SearchSortKey.RANDOM) "" else if (sortAsc) "↑" else "↓"}",
+                            { sortOpen = !sortOpen },
+                            compact = true
+                        )
+                    }
+                }
             }
-            Column(Modifier.weight(1f)) {
-                Spacer(Modifier.height(FIELD_TOP_GAP))
-                SearchField(
-                    value = query,
-                    onValueChange = { query = it },
-                    onSearch = { runSearch() },
-                    // 高さを FIELD_HEIGHT にそろえる(左右のアイコンが、入力欄の真ん中に来るように。文字が大きい設定なら伸びる)
-                    modifier = Modifier
+
+            // ---------- 並べ順の選択(右上のボタンで開く) ----------
+            if (sortOpen) {
+                SortPanel(
+                    current = sortKey,
+                    ascending = sortAsc,
+                    onPick = { k -> changeSort(k, sortAsc) },
+                    onToggleDirection = { changeSort(sortKey, !sortAsc) },
+                    onClose = { sortOpen = false }
+                )
+            }
+
+            // ---------- ページ送り ----------
+            if (searchedText != null && (rows.isNotEmpty() || computing)) {
+                Row(
+                    Modifier
                         .fillMaxWidth()
-                        .heightIn(min = FIELD_HEIGHT)
-                )
-                // 入力欄の幅では折り返さず、右の🔍の下まで1行で出す(🔍の当たり判定が上に重なるが、この文字は押さないので構わない)。
-                // wrapContentWidth(unbounded = true) = 入力欄の列の幅を超えてよい / widthIn = ただし画面の右端の手前まで
-                Text(
-                    "検索の種類: ${kind.label}(左のアイコンで切り替え)",
-                    color = AppColors.DarkWhite,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .wrapContentWidth(Alignment.Start, unbounded = true)
-                        .widthIn(max = kindTextMaxWidth)
-                        .padding(vertical = 4.dp)
-                )
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AppButton("前へ", { if (pageIndex > 0) pageIndex -= 1 }, enabled = pageIndex > 0)
+                    Text(
+                        "ページ ${pageIndex + 1} / ${if (computing) "計算中…" else maxOf(pageCount, 1).toString()}",
+                        color = AppColors.White,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val hasNext = pageIndex + 1 < pageCount
+                    AppButton("次へ", { if (hasNext) pageIndex += 1 }, enabled = hasNext)
+                }
             }
-            TopIcon(Icons.Default.Search, "検索") { runSearch() }
-            Column(Modifier.padding(end = 8.dp)) {
-                Spacer(Modifier.height(FIELD_TOP_GAP))
-                Box(Modifier.height(FIELD_HEIGHT), contentAlignment = Alignment.Center) {
-                    AppButton(
-                        "${sortKey.label}${if (sortKey == SearchSortKey.RANDOM) "" else if (sortAsc) "↑" else "↓"}",
-                        { sortOpen = !sortOpen },
-                        compact = true
+            message?.let {
+                Text(it, color = AppColors.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            }
+
+            // ---------- 一覧 ----------
+            val pageRows = rows.drop(pageIndex * SEARCH_PAGE_SIZE).take(SEARCH_PAGE_SIZE)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),   // 左右の余白なし(鉛筆と ▶ / ⏸ の当たり判定が、画面の端まで使えるように)
+                // 一覧の末尾に、下の再生ボタンの分の余白をつける(曲がボタンの裏まで動ける)
+                contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding())
+            ) {
+                items(pageRows, key = { it.songId }) { row ->
+                    // ▶ / ⏸ は、検索からの再生だけを見る(シャッフル再生の曲とは関係ない)
+                    val isCurrent = searchNow.songId == row.songId
+                    val isPlaying = isCurrent && searchNow.playWhenReady
+                    SearchSongCard(
+                        row = row,
+                        playing = isPlaying,
+                        onEdit = { editingId = row.songId },
+                        onOpen = { infoSongId = row.songId },   // 曲の情報のカード(InfoCard.kt)
+                        onPlayPause = {
+                            when {
+                                isPlaying -> player.searchPause()
+                                isCurrent -> player.searchResume()
+                                else -> player.playSong(row.songId) {
+                                    Toast.makeText(context, "この曲は再生できません", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
                     )
                 }
             }
         }
-
-        // ---------- 並べ順の選択(右上のボタンで開く) ----------
-        if (sortOpen) {
-            SortPanel(
-                current = sortKey,
-                ascending = sortAsc,
-                onPick = { k -> changeSort(k, sortAsc) },
-                onToggleDirection = { changeSort(sortKey, !sortAsc) },
-                onClose = { sortOpen = false }
-            )
-        }
-
-        // ---------- ページ送り ----------
-        if (searchedText != null && (rows.isNotEmpty() || computing)) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AppButton("前へ", { if (pageIndex > 0) pageIndex -= 1 }, enabled = pageIndex > 0)
-                Text(
-                    "ページ ${pageIndex + 1} / ${if (computing) "計算中…" else maxOf(pageCount, 1).toString()}",
-                    color = AppColors.White,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f)
-                )
-                val hasNext = pageIndex + 1 < pageCount
-                AppButton("次へ", { if (hasNext) pageIndex += 1 }, enabled = hasNext)
-            }
-        }
-        message?.let {
-            Text(it, color = AppColors.White, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        }
-
-        // ---------- 一覧 ----------
-        val pageRows = rows.drop(pageIndex * SEARCH_PAGE_SIZE).take(SEARCH_PAGE_SIZE)
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),   // 左右の余白なし(鉛筆と ▶ / ⏸ の当たり判定が、画面の端まで使えるように)
-            // 一覧の末尾に、下の再生ボタンの分の余白をつける(曲がボタンの裏まで動ける)
-            contentPadding = PaddingValues(bottom = contentPadding.calculateBottomPadding())
-        ) {
-            items(pageRows, key = { it.songId }) { row ->
-                // ▶ / ⏸ は、検索からの再生だけを見る(シャッフル再生の曲とは関係ない)
-                val isCurrent = searchNow.songId == row.songId
-                val isPlaying = isCurrent && searchNow.playWhenReady
-                SearchSongCard(
-                    row = row,
-                    playing = isPlaying,
-                    onEdit = { editingId = row.songId },
-                    onOpen = {
-                        Toast.makeText(context, "楽曲情報表示画面は、まだ作っていません", Toast.LENGTH_SHORT).show()
-                    },
-                    onPlayPause = {
-                        when {
-                            isPlaying -> player.searchPause()
-                            isCurrent -> player.searchResume()
-                            else -> player.playSong(row.songId) {
-                                Toast.makeText(context, "この曲は再生できません", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                )
-            }
-        }
+        // 曲の情報のカード(一番上に重ねる。通常モードの曲名を押したときと同じもの)
+        InfoCardOverlay(
+            open = infoSongId != null,
+            topBar = contentPadding.calculateTopPadding(),
+            bottomBar = bottomBar,
+            songId = infoSongId,
+            backEnabled = active,
+            onClose = { infoSongId = null }
+        )
     }
 }
 

@@ -143,6 +143,10 @@ class PlaybackService : MediaSessionService() {
     // 「次の1曲」を選んでいる最中の処理(二重に足さないため)
     private var appendJob: Job? = null
 
+    // いまの再生(再生開始から再生破棄まで)の抽選のしかた(NextSongPicker.kt)。停止中は null。
+    // 再生開始の時点の A・B・出やすさで決めて、再生破棄するまで変えない(docs/通常モード仕様.txt 第5節)
+    private var shuffleSession: ShuffleSession? = null
+
     // 音量補正とオフロード(プレイヤーごと)。シャッフル再生用と、検索からの再生用
     private var shuffleLevel: AudioLevel? = null
     private var searchLevel: AudioLevel? = null
@@ -162,6 +166,7 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         // 前に落ちて閉じられなかった再生履歴を、行方不明として閉じる(このプロセスで1回だけ)
         PlayLogRecorder.recoverPendingOnce(this)
+        createNotificationChannel(this)   // お知らせの通知(ファイルが見つからない など)を、画面を開く前でも出せるように
         val player = buildPlayer()
         player.addListener(PlayerEvents(player))
         shuffleLevel = AudioLevel(player, isShuffle = true)
@@ -330,9 +335,14 @@ class PlaybackService : MediaSessionService() {
     // ---------- 曲の並べ方 ----------
 
     // 新しく再生を始める: 1曲目を選んで鳴らす。流せる曲が無ければ止めて false
-    private suspend fun startNew(player: Player): Boolean {
+    // fresh = 停止中の ▶ から(A・B を読み直して、抽選のしかたを決め直す)。
+    // false = 再生中の立て直し(最後まで流れきった・再生できなかった)。いまの抽選のしかたのまま
+    private suspend fun startNew(player: Player, fresh: Boolean): Boolean {
         appendJob?.cancel()
-        val item = pickNext()
+        if (fresh || shuffleSession == null) {
+            shuffleSession = withContext(Dispatchers.IO) { NextSongPicker.begin(this@PlaybackService) }
+        }
+        val item = pickNext(null)
         if (item == null) {
             stopAll(player)
             return false
@@ -572,9 +582,11 @@ class PlaybackService : MediaSessionService() {
 
     // 次の1曲を選ぶ(DBを読むので IO スレッドで)。
     // 選んだら、そのファイルをすぐにまるごとメモリに読み込む(節電。読めなくても、ふつうにファイルから流れる)
-    private suspend fun pickNext(): MediaItem? =
+    // current = いま流れている曲の ID(同じ曲が出たら1回だけ選び直す)。再生開始のときは null
+    private suspend fun pickNext(current: Long?): MediaItem? =
         withContext(Dispatchers.IO) {
-            val item = NextSongPicker.pick(this@PlaybackService)
+            val s = shuffleSession ?: return@withContext null
+            val item = NextSongPicker.pick(this@PlaybackService, s, current)
             item?.localConfiguration?.uri?.let { SongMemoryCache.load(it) }
             item
         }
@@ -582,6 +594,7 @@ class PlaybackService : MediaSessionService() {
     // 再生をやめて、曲も空にする(=停止の状態。通知も消える)
     private fun stopAll(player: Player) {
         endSession(PlayResult.LOST, null, null)   // 途中で止めた = 行方不明
+        shuffleSession = null                     // 抽選のしかたも捨てる(次の再生開始で決め直す)
         player.stop()
         player.clearMediaItems()
         trimMemory()   // メモリに読み込んだ曲も捨てる(検索からの再生の曲は残す)
@@ -592,8 +605,9 @@ class PlaybackService : MediaSessionService() {
         if (player.mediaItemCount == 0) return
         if (player.currentMediaItemIndex < player.mediaItemCount - 1) return   // もう次がある
         if (appendJob?.isActive == true) return                                // いま選んでいる
+        val current = player.currentMediaItem?.mediaId?.toLongOrNull()
         appendJob = scope.launch {
-            val item = pickNext() ?: return@launch
+            val item = pickNext(current) ?: return@launch
             if (player.mediaItemCount > 0) player.addMediaItem(item)
         }
     }
@@ -634,6 +648,38 @@ class PlaybackService : MediaSessionService() {
             "端末が鳴っていると思っているか=${am.isMusicActive} 効果=$effect 頼んでいるオフロード=${level?.offloadOn} " +
             "セッション=${player.audioSessionId}\n" +
             OffloadStatus.state.value.debugText()
+    }
+
+    // ---------- 曲が変わったときの通知(Notifications.kt。docs/通常モード仕様.txt 第4節) ----------
+
+    // 通知設定が「曲名と作者のみ」以上なら、曲名・表示作者(・歌詞・デバッグ情報)の通知を出す。
+    // 出さない設定なら、DB も読まずにすぐ戻る(節電)
+    private fun notifySongChanged(item: MediaItem) {
+        val level = NotifyStore.level(this)
+        if (!level.songs) return
+        val songId = item.mediaId.toLongOrNull() ?: return
+        val from = item.mediaMetadata.extras?.getString(EXTRA_DRAWN_FROM)
+        val gainDb = item.mediaMetadata.extras?.getDouble(EXTRA_GAIN_DB, 0.0) ?: 0.0
+        val path = item.localConfiguration?.uri?.path
+        scope.launch {
+            val text = withContext(Dispatchers.IO) {
+                val db = AppDatabase.get(this@PlaybackService)
+                val song = db.songDao().getById(songId) ?: return@withContext null
+                val lines = ArrayList<String>()
+                lines += song.displayAuthor.ifBlank { "(作者なし)" }
+                if (level.lyrics) {
+                    // 歌詞: その曲の歌詞。無ければ、元のボーカル版(オフボーカル版のとき)の歌詞
+                    val extra = db.songExtraDao()
+                    val lyrics = extra.getLyrics(songId) ?: song.lyricsFromSongId?.let { extra.getLyrics(it) }
+                    if (!lyrics.isNullOrBlank()) lines += "\n" + lyrics
+                }
+                if (level.debug) {
+                    lines += "\n曲ID $songId / 選んだところ: ${from ?: "?"} / 足す量 ${"%.2f".format(gainDb)}dB\nファイル: $path"
+                }
+                song.title.ifBlank { "(無題)" } to lines.joinToString("\n")
+            } ?: return@launch
+            notifySong(this@PlaybackService, text.first, text.second)
+        }
     }
 
     // ---------- 再生履歴とアツさ(PlayLog.kt) ----------
@@ -704,6 +750,7 @@ class PlaybackService : MediaSessionService() {
                 return
             }
             shuffleLevel?.apply(mediaItem)   // この曲の音量にする
+            notifySongChanged(mediaItem)     // 通知設定によっては、曲名と作者の通知を出す
             // 再生履歴: 自動で進んだ・飛ばしたときは onPositionDiscontinuity で始めてある。
             // それ以外(1曲目を入れた・エラーの曲を外して次になった など)は、ここで始める
             if (playing == null || reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) {
@@ -746,7 +793,7 @@ class PlaybackService : MediaSessionService() {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_ENDED && player.mediaItemCount > 0) {
                 endSession(PlayResult.COMPLETE, null, player.duration)
-                scope.launch { startNew(player) }
+                scope.launch { startNew(player, fresh = false) }
             }
         }
 
@@ -758,7 +805,7 @@ class PlaybackService : MediaSessionService() {
                 if (player.mediaItemCount == 0) return@launch   // その間に再生破棄された
                 player.removeMediaItem(player.currentMediaItemIndex)
                 if (player.mediaItemCount == 0) {
-                    startNew(player)       // 次の1曲がまだ無かった → 新しく選ぶ(無ければ止まる)
+                    startNew(player, fresh = false)   // 次の1曲がまだ無かった → 新しく選ぶ(無ければ止まる)
                 } else {
                     player.prepare()       // 次の1曲が「いまの曲」になったので、それを鳴らす
                 }
@@ -804,7 +851,7 @@ class PlaybackService : MediaSessionService() {
                     val songId = args.getLong(PLAYBACK_ARG_SONG_ID, 0L)
                     val result = SettableFuture.create<SessionResult>()
                     scope.launch {
-                        val started = if (isSearch) playSearch(songId) else startNew(session.player)
+                        val started = if (isSearch) playSearch(songId) else startNew(session.player, fresh = true)
                         val extras = Bundle().apply { putBoolean(PLAYBACK_RESULT_STARTED, started) }
                         result.set(SessionResult(SessionResult.RESULT_SUCCESS, extras))
                     }

@@ -17,7 +17,8 @@ minSdk: 23(ただしアプリは全ファイルアクセスを使うためAndroi
 ・DB外にも保存があり、DBのバックアップ・復元の対象ではない:
     SharedPreferences「aleatorol_confirm」(確認機能の今日の曲ID・確認済み)
     SharedPreferences「aleatorol_main_bags」(バッグA・B の式のコピーと押し込み。MainBagsStore.kt。L1)
-    (予定)通常モードの残りの設定: 排出率、通知レベル。保存先は設定(SharedPreferences)
+    通常モードの残りの設定: 出やすさ(aleatorol_main_bags の bagAWeight・bagBWeight)、通知設定(aleatorol_notify)。
+    保存先は設定(SharedPreferences)。docs/通常モード仕様.txt
     AppSettings(タグ除去の有無、AACビットレート)
     ChoiceStore(役割・関連性の選択肢。DBで使われているものは自動で足される)
 ・名前の照合用に normName を持つ
@@ -398,7 +399,7 @@ rawFileName の扱い
 ・作者・コンテンツ単独の編集画面(今は曲の修正画面の中にだけある)
 ・(実装済み)単曲取り込み。詳細は「単曲取り込み仕様.txt」
 ・再生機能の残り(P1 で全曲ランダムの再生は実装済み。A・B を読んだ再生は P2。再生仕様.txt)
-・通常モードの設定(バッグA・B の式のコピー、排出率、通知レベル)は DB ではなく SharedPreferences に保存する予定
+・通常モードの設定(バッグA・B の式のコピー、出やすさ、通知設定)は DB ではなく SharedPreferences に保存する
     (A・B の置き場は L1 で作った。ライブラリモード仕様.txt 第6節)
     (確認機能と同じく DB のバックアップ対象外)
 ・(実装済み。version 16)音量補正。音量仕様.txt

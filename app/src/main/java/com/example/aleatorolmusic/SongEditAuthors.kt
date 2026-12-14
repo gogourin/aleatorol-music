@@ -492,12 +492,18 @@ fun NameEditDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    show(n),
-                                    color = if (isRemoved) AppColors.DarkWhite else AppColors.White,
-                                    textDecoration = if (isRemoved) TextDecoration.LineThrough else null,
-                                    modifier = Modifier.weight(1f)
-                                )
+                                // 名義(表記)は、コピーできる文字にする(長押しで選んで、コピー。CopyableText.kt)。
+                                // 空欄の名義は「(空欄)」と出すだけなので、コピーできないふつうの文字
+                                if (n.isEmpty()) {
+                                    Text(show(n), color = AppColors.DarkWhite, modifier = Modifier.weight(1f))
+                                } else {
+                                    CopyableText(
+                                        n,
+                                        color = if (isRemoved) AppColors.DarkWhite else AppColors.White,
+                                        textDecoration = if (isRemoved) TextDecoration.LineThrough else null,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                                 AppButton(
                                     if (isRemoved) "戻す" else "×",
                                     { removed = if (isRemoved) removed - n else removed + n },
@@ -522,7 +528,11 @@ fun NameEditDialog(
                     if (addNames.isNotEmpty()) {
                         Text("一緒に登録する$kind", color = AppColors.White)
                         addNames.forEach { v ->
-                            Text("＋ $v", color = AppColors.White)
+                            // 「＋ 」の印はコピーしない。名義(表記)だけコピーできる
+                            Row {
+                                Text("＋ ", color = AppColors.White)
+                                CopyableText(v, color = AppColors.White, modifier = Modifier.weight(1f))
+                            }
                             // 別の作者(コンテンツ)にも登録されている名前は知らせる(同じものなら、🔍で複数選んで統合する)
                             othersNotice(v).forEach { t ->
                                 Text(t, color = AppColors.White, fontSize = 12.sp)

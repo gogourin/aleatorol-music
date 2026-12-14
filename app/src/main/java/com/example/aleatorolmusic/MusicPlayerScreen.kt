@@ -170,10 +170,7 @@ fun MusicPlayerScreen() {
     /** 今の再生状態(停止・一時停止・再生中)。再生の本体から読む */
     val playback = player.state
 
-    /** いまのバッグA・B(通常モードのデバッグ表示用。MainBagsStore.kt) */
-    val mainBags by remember { MainBagsStore.state(context) }.collectAsState()
-
-    /** 今の曲の、曲名とアツさ(取得するのはこの2つだけ。docs/再生仕様.txt 第5節)。曲が無いときは null */
+    /** 今の曲の、曲名・表示作者・アツさ(取得するのはこれだけ。docs/再生仕様.txt 第5節)。曲が無いときは null */
     val nowSongId = player.songId
     val nowPlaying by produceState<NowPlayingInfo?>(initialValue = null, nowSongId) {
         value = if (nowSongId == null) null else withContext(Dispatchers.IO) {
@@ -191,7 +188,10 @@ fun MusicPlayerScreen() {
         permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
-    
+
+    // キーボードを閉じたら、入力欄のフォーカスも外す(カーソルが残らないように。KeyboardFocus.kt)
+    ClearFocusWhenKeyboardCloses()
+
     /**
      * 「モードを切り替えて、メニューを閉じる」という操作。
      */
@@ -252,11 +252,13 @@ fun MusicPlayerScreen() {
         // ============================================================
         // モード0の内容: 常に組み立てておき、モード0以外のときは画面に出さない。
         HiddenWhen(hidden = mode != AppMode.Normal) {
-            NormalModeContent(
+            NormalModeScreen(
                 topPad = menuRowHeight,     // 上のバーに隠れない高さ
                 bottomPad = pr * 7,         // 真ん中の再生ボタンより上
-                nowTitle = nowPlaying?.title,
-                mainBags = mainBags
+                bottomBar = bottomBarHeight, // 曲の情報のカードで、ここより上を暗くする
+                nowSongId = nowSongId,
+                nowPlaying = nowPlaying,
+                active = mode == AppMode.Normal
             )
         }
 
@@ -293,6 +295,7 @@ fun MusicPlayerScreen() {
             SearchModeContent(
                 topPad = menuRowHeight,   // 上のバーに隠れない高さ
                 bottomPad = pr * 7,       // 真ん中の再生ボタンより上
+                bottomBar = bottomBarHeight, // 曲の情報のカードで、ここより上を暗くする
                 player = player,          // 一覧の ▶ / ⏸(単曲再生)
                 active = mode == AppMode.Search
             )
@@ -716,84 +719,7 @@ private fun DrawScope.drawSkipIcon(c: Offset, pr: Float) {
 // ============================================================
 
 
-/** モード0(通常)のコンテンツ。他のモードのときも、画面に出さないまま組み立てられ続ける。
- *  一番上に、いま流れている曲の曲名を出す(停止中は出さない)。
- *  縦スクロールの入れ物に乗せてある(あとで要素を足していく。今は少ないのでスクロールはしない)。
- *  曲名をタップして「曲の情報を見る」状態にするのは、まだ作っていない(docs/再生仕様.txt 第5節)。
- *  その下に、デバッグ用(いずれ消す)に、いまのバッグA・B の式を出す(docs/ライブラリモード仕様.txt 第7節) */
-@Composable
-private fun NormalModeContent(topPad: Dp, bottomPad: Dp, nowTitle: String?, mainBags: MainBags) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(top = topPad, bottom = bottomPad)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        if (nowTitle != null) {
-            Text(
-                if (nowTitle.isEmpty()) "(無題)" else nowTitle,
-                color = AppColors.White,
-                fontSize = 18.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        // デバッグ用(いずれ消す): いまのバッグA・B の式(1行化したもの)。
-        // A・B に何が入っているかを確かめるためだけのもの。本物の表示と編集は N1 で作る
-        for (slot in MainSlot.values()) {
-            val text = mainBags.of(slot).text
-            Text(
-                "${slot.label}: " + text.ifEmpty { "(${slot.label} は空)" },
-                color = AppColors.DarkWhite,
-                fontSize = 13.sp,
-                modifier = Modifier.padding(top = 4.dp)
-            )
-        }
-        // デバッグ用(いずれ消す): オーディオオフロードの状態(OffloadStatus.kt。電池の比較のときに見る)
-        val offload by OffloadStatus.state.collectAsState()
-        Text(
-            offload.debugText(),
-            color = AppColors.DarkWhite,
-            fontSize = 13.sp,
-            modifier = Modifier.padding(top = 4.dp)
-        )
-        // デバッグ用(原因が分かったら消す): 無音になったときに押す。直前の再生の出来事を 出力/再生記録_日時.txt に書き出す
-        // (PlaybackDebugLog.kt。docs/再生仕様.txt 第9節「無音になる件」)
-        val context = LocalContext.current
-        val scope = rememberCoroutineScope()
-        AppButton(
-            "無音の記録を保存",
-            {
-                scope.launch {
-                    val file = try {
-                        PlaybackDebugLog.save(context)
-                    } catch (e: Exception) {
-                        Toast.makeText(context, "保存できませんでした: ${e.message}", Toast.LENGTH_LONG).show()
-                        return@launch
-                    }
-                    val msg = if (file == null) "保存場所が未設定です" else "出力/${file.name} に保存しました"
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                }
-            },
-            Modifier.padding(top = 8.dp),
-            compact = true
-        )
-        // デバッグ用(原因が分かったら消す): 上げる曲と普通の曲を交互に流す(PlaybackDebugLog.kt の DebugAlternate)。
-        // 切り替えたあと、次に選ばれる曲から効く
-        val alternate by DebugAlternate.enabled.collectAsState()
-        AppButton(
-            if (alternate) "交互モード: オン(押すとオフ)" else "交互モード: オフ(押すとオン)",
-            {
-                DebugAlternate.enabled.value = !alternate
-                PlaybackDebugLog.add("交互モードを ${if (!alternate) "オン" else "オフ"} にした")
-            },
-            Modifier.padding(top = 8.dp),
-            compact = true
-        )
-        // TODO: 通常モードの残り(バッグA・B、排出率など。前提書 N1)
-    }
-}
+// モード0(通常)のコンテンツは NormalModeScreen.kt(docs/通常モード仕様.txt)
 
 /** モード1(ライブラリ)のコンテンツ。保存した再生バッグの一覧と編集画面(LibraryScreen.kt)。
  *  active = いま見えているか(隠れている間は、戻るボタンに反応させない) */
@@ -816,9 +742,9 @@ private fun RegisterModeContent(topPad: Dp, bottomPad: Dp, active: Boolean) {
 /** モード3(検索)のコンテンツ(SearchScreen.kt。前提書 Q1)。
  *  active = いま見えているか(隠れている間は、修正画面の戻るボタンに反応させない) */
 @Composable
-private fun SearchModeContent(topPad: Dp, bottomPad: Dp, player: PlayerConnection, active: Boolean) {
+private fun SearchModeContent(topPad: Dp, bottomPad: Dp, bottomBar: Dp, player: PlayerConnection, active: Boolean) {
     CompositionLocalProvider(LocalContentColor provides AppColors.White) {
-        SearchScreen(PaddingValues(top = topPad, bottom = bottomPad), player = player, active = active)
+        SearchScreen(PaddingValues(top = topPad, bottom = bottomPad), bottomBar = bottomBar, player = player, active = active)
     }
 }
 

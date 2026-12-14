@@ -25,7 +25,7 @@ data class PlayPickLevel(
 )
 
 // 再生(P1)用: 画面に出す「いまの曲」の情報。取得するのは曲名とアツさだけ(docs/再生仕様.txt 第5節)
-data class NowPlayingInfo(val title: String, val affinity: Double)
+data class NowPlayingInfo(val title: String, val displayAuthor: String, val affinity: Double)
 
 
 @Dao
@@ -64,12 +64,21 @@ interface SongDao {
     @Query("UPDATE song SET loudnessLufs = :lufs, trackPeak = :peak WHERE id = :id")
     suspend fun setLoudness(id: Long, lufs: Double?, peak: Double)
 
+    // 全曲(All())から1曲の ID をランダムに(ファイルの場所が決まっている曲だけ)。無ければ null。
+    // シャッフル再生の抽選で使う(NextSongPicker.kt。docs/通常モード仕様.txt 第5節)
+    @Query("SELECT id FROM song WHERE filePath IS NOT NULL ORDER BY RANDOM() LIMIT 1")
+    suspend fun pickRandomPlayableId(): Long?
+
+    // ファイルの場所が決まっている曲の ID の全部。再生バッグの結果から、流せない曲を除くのに使う
+    @Query("SELECT id FROM song WHERE filePath IS NOT NULL")
+    suspend fun playableIds(): List<Long>
+
     // ファイルのある曲の全部(ID順)。音量の下調べ(LoudnessSurvey.kt)で、全曲を測るときに使う
     @Query("SELECT id, title, filePath FROM song WHERE filePath IS NOT NULL ORDER BY id")
     suspend fun allPlayable(): List<PlayPick>
 
-    // 再生中の曲の、曲名とアツさだけ(画面の一番上に出す)。無ければ null
-    @Query("SELECT title, affinity FROM song WHERE id = :id")
+    // 再生中の曲の、曲名・表示作者・アツさだけ(画面の一番上に出す)。無ければ null
+    @Query("SELECT title, displayAuthor, affinity FROM song WHERE id = :id")
     suspend fun nowPlayingInfo(id: Long): NowPlayingInfo?
 
     // 1曲をIDで取る(曲の修正画面用)。無ければ null

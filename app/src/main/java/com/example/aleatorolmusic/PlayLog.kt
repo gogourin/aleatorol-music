@@ -106,6 +106,16 @@ interface PlayLogDao {
     suspend fun songDurationSec(songId: Long): Int?
 }
 
+/**
+ * アツさが変わったときの記録(PlayLogRecorder.finish が返す。デバッグ用の通知に使う)。
+ * @param songId 曲
+ * @param result 終わり方(PlayResult)
+ * @param b      当てた1回分の点数
+ * @param before 変わる前のアツさ(a)
+ * @param after  変わったあとのアツさ
+ */
+data class HotChange(val songId: Long, val result: Int, val b: Double, val before: Double, val after: Double)
+
 /** 再生履歴とアツさの書き込み口。PlaybackService から使う */
 object PlayLogRecorder {
     // 書き込み専用の1本のスレッド。ここに頼んだ処理は、頼んだ順に1つずつ行われる
@@ -156,12 +166,13 @@ object PlayLogRecorder {
      * 行を閉じて、アツさに反映する(writer の中で呼ぶ)。もう閉じている行・無い行なら何もしない。
      * @param positionSec c(スキップの位置。完走なら t)
      * @param durationSec t(再生の部品が知っていた長さ)。null なら song.durationSec を使う
+     * @return アツさを変えたら、その記録(HotChange)。変えなかったら null
      */
-    suspend fun finish(db: AppDatabase, logId: Long, result: Int, positionSec: Double?, durationSec: Double?) {
+    suspend fun finish(db: AppDatabase, logId: Long, result: Int, positionSec: Double?, durationSec: Double?): HotChange? =
         db.withTransaction {
             val dao = db.playLogDao()
-            val log = dao.get(logId) ?: return@withTransaction
-            if (log.result != null) return@withTransaction
+            val log = dao.get(logId) ?: return@withTransaction null
+            if (log.result != null) return@withTransaction null
             val t = durationSec ?: dao.songDurationSec(log.songId)?.toDouble()
             val b = if (log.route == PlayRoute.SHUFFLE) {
                 when (result) {
@@ -176,9 +187,14 @@ object PlayLogRecorder {
                 if (result == PlayResult.COMPLETE) HOT_B_OTHER_COMPLETE else null
             }
             val a = dao.hotOf(log.songId)
-            if (b != null && a != null && t != null) dao.setHot(log.songId, nextHot(a, b, t))
+            var change: HotChange? = null
+            if (b != null && a != null && t != null) {
+                val next = nextHot(a, b, t)
+                dao.setHot(log.songId, next)
+                change = HotChange(log.songId, result, b, a, next)
+            }
             if (result == PlayResult.COMPLETE) dao.addPlayCount(log.songId)
             dao.close(logId, result, positionSec, t)
+            change   // この withTransaction の答え(= finish の答え)
         }
-    }
 }

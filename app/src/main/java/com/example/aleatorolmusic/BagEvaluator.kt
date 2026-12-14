@@ -14,6 +14,9 @@ package com.example.aleatorolmusic
   ・集合の中身は Double で持つ。集合は「曲ID」にも「作者ID・コンテンツIDなどの数の置き場」にも使うため
     (仕様書 第4.4節(d))。最後に、全曲との共通部分を取って曲IDにする。
   ・RAND と、SMALLEST / BIGGEST の境界の同値は、評価のたびに結果が変わる(仕様書 第10.5節)。
+  ・正規表現は Joni で照合し、1回の評価の中で正規表現にかけた時間の合計が regexLimitMs を超えたら
+    BagRegexTimeoutException で止まる(BagRegex.kt。開発者の決定 2026-12-14)。
+  ・checkRegexTime は、保存の前に「この式の正規表現が、時間内に終わるか」を確かめる(下の説明)。
 
 このファイルは Android に依存しない(テストで使うため)。
 */
@@ -38,14 +41,19 @@ class BagEvalResult(
  * @param random        乱数(テストでは種を固定したものを渡す)
  * @param zone          日付をミリ秒に直すときの時刻帯(端末の時刻帯)
  * @param lyricsPageSize 歌詞を一度に読む曲数
+ * @param regexLimitMs  正規表現にかけてよい時間(1回の評価の合計。BagRegexLimit)
  */
 class BagEvaluator(
     private val source: BagSource,
     private val degrees: BagDegrees = BagNoDegrees,
     private val random: Random = Random.Default,
     private val zone: ZoneId = ZoneId.systemDefault(),
-    private val lyricsPageSize: Int = 500
+    private val lyricsPageSize: Int = 500,
+    private val regexLimitMs: Long = BagRegexLimit.PLAY_MS
 ) {
+    /** 正規表現にかけた時間の合計(evaluate のたびに 0 から数え直す) */
+    private var clock = BagRegexClock(regexLimitMs)
+
     // ============================================================
     // データ(必要になったときに初めて読む)
     // ============================================================
@@ -72,6 +80,7 @@ class BagEvaluator(
     // ============================================================
 
     fun evaluate(plan: BagSet): BagEvalResult {
+        clock = BagRegexClock(regexLimitMs)
         val set = evalSet(plan)
         // 最終結果だけ、存在する曲に絞る(仕様書 第1節)
         val ids = HashSet<Long>()
@@ -419,7 +428,7 @@ class BagEvaluator(
 
     /** パターン1つ。'...' は正規化した文字で、"..." と正規表現は元の文字で比べる */
     private fun matchOne(p: BagPattern, raw: String, norm: String): Boolean {
-        if (p.match == BagMatch.Regex) return p.regex!!.containsMatchIn(raw)
+        if (p.match == BagMatch.Regex) return p.regex!!.containsMatchIn(raw, clock)   // 時間切れなら止まる
         val v = if (p.quote == BagQuote.Single) norm else raw
         return when (p.match) {
             BagMatch.Has -> v.contains(p.text)
@@ -428,6 +437,159 @@ class BagEvaluator(
             BagMatch.Ends -> v.endsWith(p.text)
             BagMatch.Regex -> false   // 上で済んでいる
         }
+    }
+
+    // ============================================================
+    // 保存の前の、正規表現の時間の確かめ(開発者の決定 2026-12-14)
+    // ============================================================
+    //
+    // 式に出てくる正規表現を、RAND の中のものも含めて「出てくる回数分」全部集め、それぞれを、
+    // その項目の全部の行(曲名と別名・表示作者・メモ・歌詞・名義・コンテンツ名・関連の行の役割名・関わり方名)に
+    // 1回ずつかける。かかった時間の合計が regexLimitMs を超えたら BagRegexTimeoutException。
+    //
+    // これで足りる理由: 本番の評価(evaluate)が正規表現 r を文字 x にかけるのは、
+    //   ・x が「r が出てくる SRCH の項目の行」のときだけで、
+    //   ・1つの SRCH の中で、同じ行にかけるのは多くても1回(式の各部分は1回の評価で1回だけ計算される)。
+    // RAND でどれが選ばれても、当たった時点で残りを飛ばしても、本番でかける組(r の場所, 行)は、
+    // ここでかける組の一部になる。Joni は同じ正規表現・同じ文字なら同じ手順を踏むので、
+    // 同じデータなら「本番の正規表現の時間 ≦ ここで測った時間」。
+    // (「全部のパターンを入れて1回評価する」では足りない。当たった時点で残りのパターンや別名を飛ばすので、
+    //   本番より少なくしかかけないことがある。docs/検索言語仕様.txt 第5.3節)
+    // RAND を使わないので、何度やっても同じ結果になる。
+
+    /** 正規表現の使われ方(どの項目の行にかかるか) */
+    private enum class RegexRows { TITLE_ALIAS, DISP, MEMO, LYRICS, ARTIST_NAME, CONTENT_NAME, ROLE, RELATION }
+
+    /**
+     * 式の正規表現を、全部の行にかけてみる。時間内に終われば、かかった時間(ミリ秒)を返す。
+     * 正規表現が無ければ、何も読まずに 0 を返す。時間切れなら BagRegexTimeoutException
+     */
+    fun checkRegexTime(plan: BagSet): Long {
+        val uses = ArrayList<Pair<BagRegex, RegexRows>>()
+        collectSet(plan, uses)
+        if (uses.isEmpty()) return 0L
+        val c = BagRegexClock(regexLimitMs)
+        // 項目ごとにまとめて、行を1回読むあいだに、その項目の正規表現を全部かける
+        for ((rows, list) in uses.groupBy({ it.second }, { it.first })) {
+            fun runAll(text: String) {
+                for (re in list) re.containsMatchIn(text, c)
+            }
+            when (rows) {
+                RegexRows.TITLE_ALIAS -> {
+                    songs.forEach { runAll(it.title) }
+                    aliasesBySong.values.forEach { it.forEach(::runAll) }
+                }
+                RegexRows.DISP -> songs.forEach { runAll(it.displayAuthor) }
+                RegexRows.MEMO -> memosBySong.values.forEach { it.forEach(::runAll) }
+                RegexRows.ARTIST_NAME -> namesByArtist.values.forEach { it.forEach(::runAll) }
+                RegexRows.CONTENT_NAME -> namesByContent.values.forEach { it.forEach(::runAll) }
+                RegexRows.ROLE -> credits.forEach { runAll(it.role) }
+                RegexRows.RELATION -> songContents.forEach { runAll(it.relation) }
+                RegexRows.LYRICS -> {
+                    var after = Long.MIN_VALUE
+                    while (true) {
+                        val page = source.lyricsPage(after, lyricsPageSize)
+                        if (page.isEmpty()) break
+                        page.forEach { runAll(it.text) }
+                        after = page.last().id
+                        if (page.size < lyricsPageSize) break
+                    }
+                }
+            }
+        }
+        return c.spentMs
+    }
+
+    /** SRCH の値(2つ目)のパターンが、どの行にかかるか。パターンを取らない項目なら null */
+    private fun primaryRows(f: BagField): RegexRows? = when (f) {
+        BagField.SGNM -> RegexRows.TITLE_ALIAS
+        BagField.DPCP -> RegexRows.DISP
+        BagField.MEMO -> RegexRows.MEMO
+        BagField.LYRICS -> RegexRows.LYRICS
+        BagField.CPNM -> RegexRows.ARTIST_NAME
+        BagField.CONTENT -> RegexRows.CONTENT_NAME
+        BagField.ROLE -> RegexRows.ROLE
+        BagField.REL -> RegexRows.RELATION
+        else -> null
+    }
+
+    /** SRCH の3つ目以降のパターン(役割名・関わり方名)が、どの行にかかるか */
+    private fun extraRows(f: BagField): RegexRows? = when (f) {
+        BagField.CPID, BagField.CPNM -> RegexRows.ROLE
+        BagField.CTID, BagField.CONTENT -> RegexRows.RELATION
+        else -> null
+    }
+
+    // 以下、式の設計図を全部たどって、正規表現を集める(RAND の中も、LEN の中も、範囲の場所に置いた集合の中も)
+
+    private fun collectSet(s: BagSet, out: MutableList<Pair<BagRegex, RegexRows>>) {
+        when (s) {
+            BagSet.All -> {}
+            is BagSet.Lit -> s.nums.forEach { collectNum(it, out) }
+            is BagSet.And -> s.parts.forEach { collectSet(it, out) }
+            is BagSet.Or -> s.parts.forEach { collectSet(it, out) }
+            is BagSet.Not -> collectSet(s.of, out)
+            is BagSet.Sub -> s.parts.forEach { collectSet(it, out) }
+            is BagSet.Top -> {
+                collectNum(s.n.num, out)
+                collectSet(s.of, out)
+            }
+            is BagSet.Rand -> {
+                collectNum(s.n.num, out)
+                collectSet(s.of, out)
+            }
+            is BagSet.Srch -> {
+                s.range?.let { collectSpec(it, out) }
+                s.extraRange?.let { collectSpec(it, out) }
+                val p = s.pattern
+                val pr = primaryRows(s.field)
+                if (p != null && pr != null) collectPatterns(p, pr, out)
+                val e = s.extraPattern
+                val er = extraRows(s.field)
+                if (e != null && er != null) collectPatterns(e, er, out)
+            }
+        }
+    }
+
+    private fun collectPatterns(ps: BagPatternSet, rows: RegexRows, out: MutableList<Pair<BagRegex, RegexRows>>) {
+        when (ps) {
+            is BagPatternSet.Lit -> ps.patterns.forEach { p -> p.regex?.let { out += it to rows } }
+            is BagPatternSet.Rand -> {
+                collectNum(ps.n.num, out)
+                collectPatterns(ps.of, rows, out)   // RAND で選ばれるかどうかに関係なく、全部
+            }
+        }
+    }
+
+    private fun collectNum(n: BagNum, out: MutableList<Pair<BagRegex, RegexRows>>) {
+        if (n !is BagNum.Len) return
+        when (val of = n.of) {
+            is BagSet -> collectSet(of, out)
+            is BagRangeSet -> collectRangeSet(of, out)
+            is BagPatternSet -> {}   // パターンの数を数えるだけ(正規表現は動かない)
+        }
+    }
+
+    private fun collectSpec(spec: BagRangeSpec, out: MutableList<Pair<BagRegex, RegexRows>>) {
+        when (spec) {
+            is BagRangeSpec.One -> collectRange(spec.range, out)
+            is BagRangeSpec.OfSet -> collectSet(spec.set, out)
+            is BagRangeSpec.OfRangeSet -> collectRangeSet(spec.set, out)
+        }
+    }
+
+    private fun collectRangeSet(rs: BagRangeSet, out: MutableList<Pair<BagRegex, RegexRows>>) {
+        when (rs) {
+            is BagRangeSet.Lit -> rs.ranges.forEach { collectRange(it, out) }
+            is BagRangeSet.Rand -> {
+                collectNum(rs.n.num, out)
+                collectRangeSet(rs.of, out)
+            }
+        }
+    }
+
+    private fun collectRange(r: BagRange, out: MutableList<Pair<BagRegex, RegexRows>>) {
+        for (end in listOfNotNull(r.a, r.b)) if (end is BagEnd.Num) collectNum(end.num, out)
     }
 
     // ============================================================

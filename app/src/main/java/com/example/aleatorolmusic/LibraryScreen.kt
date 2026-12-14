@@ -130,6 +130,44 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
 
     // ---------- 保存 ----------
 
+    /** 正規表現が時間内に終わらなかったときの文 */
+    fun slowRegexText(): String =
+        "正規表現に時間がかかりすぎます(全部の曲で試して、合計${regexLimitText(BagRegexLimit.SAVE_MS)}を超えました)。" +
+            "書き方を変えてください(例: (a+)+ のような、繰り返しの中の繰り返しを避ける)。"
+
+    /**
+     * [評価して保存]のときの検査。正当なら true(青)。結果の文(resultText)も書く。
+     * 構文・型の検査に加えて、正規表現があれば、全部の曲で試して時間内(BagRegexLimit.SAVE_MS)に終わるかを見る
+     * (BagEvaluator.checkRegexTime。docs/検索言語仕様.txt 第5.3節。開発者の決定 2026-12-14)
+     */
+    suspend fun checkForBlue(exprNow: String): Boolean {
+        val r = bagCheck(exprNow)
+        val e = r.error
+        val plan = r.plan
+        if (e != null || plan == null) {
+            resultText = if (e != null) "[エラー ${e.code}] ${e.display()}" else "検査に失敗しました。"
+            resultIsError = true
+            return false
+        }
+        val slow = withContext(Dispatchers.IO) {
+            try {
+                BagEvaluator(RoomBagSource(db.bagDao()), regexLimitMs = BagRegexLimit.SAVE_MS).checkRegexTime(plan)
+                null
+            } catch (t: BagRegexTimeoutException) {
+                t
+            }
+        }
+        if (slow != null) {
+            resultText = slowRegexText() + "赤いバッグとして保存しました。"
+            resultIsError = true
+            return false
+        }
+        resultText = "正当です。青いバッグとして保存しました。"
+        resultIsError = false
+        return true
+    }
+
+
     /**
      * いまの名前と式を保存する。
      * @param checkFirst true = [評価して保存](検査して、正当なら青)/ false = [とりあえず保存]
@@ -141,25 +179,17 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
         val nameNow = name
         val exprNow = expr
         val wasChanged = changed
-        // 色を決める
-        val checkedNow = if (checkFirst) {
-            val r = bagCheck(exprNow)
-            val e = r.error
-            if (e != null) {
-                resultText = "[エラー ${e.code}] ${e.display()}"
-                resultIsError = true
-            } else {
-                resultText = "正当です。青いバッグとして保存しました。"
-                resultIsError = false
-            }
-            e == null
-        } else {
-            // 式が変わっていなければ(名前だけの変更なら)、色はそのまま。式が変わったら赤
-            if (exprNow == savedExpr && editId != null) savedChecked else false
-        }
+        // [とりあえず保存]: 式が変わっていなければ(名前だけの変更なら)、色はそのまま。式が変わったら赤
+        val keepColor = if (exprNow == savedExpr && editId != null) savedChecked else false
         working = true
+        if (checkFirst) {
+            resultText = "検査中…"
+            resultIsError = false
+        }
         scope.launch {
             try {
+                // 色を決める([評価して保存]: 検査して、正当で、正規表現が時間内に終わるなら青)
+                val checkedNow = if (checkFirst) checkForBlue(exprNow) else keepColor
                 val id = withContext(Dispatchers.IO) {
                     val now = System.currentTimeMillis()
                     val old = editId?.let { dao.get(it) }
@@ -236,12 +266,19 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
         scope.launch {
             try {
                 val (count, millis) = withContext(Dispatchers.IO) {
+                    // 保存のときと同じ厳しめの上限で、まず正規表現を全部の曲で試す(時間切れなら下の catch)。
+                    // ここで通れば、[評価して保存]でも青になる
+                    val ev = BagEvaluator(RoomBagSource(db.bagDao()), regexLimitMs = BagRegexLimit.SAVE_MS)
+                    ev.checkRegexTime(plan)
                     val t0 = System.nanoTime()
-                    val ev = BagEvaluator(RoomBagSource(db.bagDao())).evaluate(plan)
-                    ev.ids.size to (System.nanoTime() - t0) / 1_000_000
+                    val r = ev.evaluate(plan)
+                    r.ids.size to (System.nanoTime() - t0) / 1_000_000
                 }
                 resultText = "正当です。${count}曲(${millis}ミリ秒)。" +
                     (if (savedChecked && !changed) "" else "\n青くするには[保存]→[評価して保存]。")
+            } catch (ex: BagRegexTimeoutException) {
+                resultText = slowRegexText() + "このままでは青いバッグにできません。"
+                resultIsError = true
             } catch (ex: Exception) {
                 resultText = "評価に失敗しました: ${ex.message}"
                 resultIsError = true

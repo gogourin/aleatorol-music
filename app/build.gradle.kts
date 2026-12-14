@@ -171,4 +171,7 @@ dependencies {
     // (docs/再生仕様.txt)。2つは同じ版にそろえること
     implementation("androidx.media3:media3-exoplayer:1.10.0")
     implementation("androidx.media3:media3-session:1.10.0")
+    // 再生バッグ語の正規表現(⦑…⦒): Joni(JRuby の正規表現。Java だけで書かれていて、時間切れで止められる)。
+    // 文字コードの部品 jcodings も一緒に入る。docs/検索言語仕様.txt 第5.3節・BagRegex.kt
+    implementation("org.jruby.joni:joni:2.2.12")
 }

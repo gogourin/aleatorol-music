@@ -258,6 +258,7 @@ fun MusicPlayerScreen() {
                 bottomBar = bottomBarHeight, // 曲の情報のカードで、ここより上を暗くする
                 nowSongId = nowSongId,
                 nowPlaying = nowPlaying,
+                player = player,
                 active = mode == AppMode.Normal
             )
         }

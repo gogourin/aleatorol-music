@@ -13,7 +13,11 @@ DB は使わず、再生バッグ語と同じ読み口(BagSource。BagData.kt)�
   ・大文字小文字・全角半角を区別しない。normalizeName と同じ規則(NFKC → 小文字化)で揃えてから比べる。
     光らせる場所は、揃える前の元の文字の上で求める(1文字ずつ揃えて、どの元の文字から来たかを覚えておく)。
   ・完全一致 = 揃えて前後の空白を除いたものが、x を揃えたものと同じ。
-  ・部分一致 = 揃えたものの中に、x を揃えたものが含まれる(完全一致も部分一致に含める)。
+  ・前方一致 = 揃えて前の空白を除いたものが、x を揃えたもので始まる(完全一致も前方一致に含める)。
+  ・部分一致 = 揃えたものの中に、x を揃えたものが含まれる(完全一致・前方一致も部分一致に含める)。
+  ・どの項目も「完全一致 → 前方一致 → 部分一致」の順に前に来る(前方一致は 開発者の決定 2026-12-14)。
+  ・光らせるのは、1つの名前の中で最初に当たった所だけ(開発者の決定 2026-12-14)。
+  ・表示作者に当たった曲は、カードに作者の行を出さない(同じ名前が二重に出るだけなので。並べ順には使う)。
   ・コンテンツは、曲が直接属するコンテンツだけでなく、その親・親の親…(祖先)も見る。
     祖先で当たったら、その世代数を「距離」とする(直接なら 0、親なら 1)。
 */
@@ -60,28 +64,21 @@ internal fun normQuery(x: String): String = normWithMap(x).norm.trim()
 /** 完全一致か(揃えて前後の空白を除いたものが、揃えた検索語と同じ) */
 internal fun isExact(text: NormText, q: String): Boolean = q.isNotEmpty() && text.norm.trim() == q
 
+/** 前方一致か(揃えて前の空白を除いたものが、揃えた検索語で始まる。完全一致も含む) */
+internal fun isPrefix(text: NormText, q: String): Boolean = q.isNotEmpty() && text.norm.trimStart().startsWith(q)
+
 /**
  * 部分一致した場所を、元の文字の範囲(start 以上 end 未満)の一覧で返す。当たらなければ空。
- * 重ならないように左から順に探す。隣り合う・重なる範囲は1つにまとめる
+ * 光らせるのは最初に当たった所だけなので、一覧の中身は多くても1つ(開発者の決定 2026-12-14。
+ * 以前は当たった所を全部光らせていたが、「9393」で「9393939393」を探すと、どこで区切ったか分かりにくかった)
  */
 internal fun matchRanges(text: NormText, q: String): List<IntRange> {
     if (q.isEmpty()) return emptyList()
-    val out = ArrayList<IntRange>()
-    var from = 0
-    while (true) {
-        val at = text.norm.indexOf(q, from)
-        if (at < 0) break
-        val start = text.origStart[at]
-        val end = text.origEnd[at + q.length - 1]          // この位置の手前まで
-        val last = out.lastOrNull()
-        if (last != null && start <= last.last + 1) {
-            out[out.size - 1] = last.first..maxOf(last.last, end - 1)
-        } else {
-            out += start until end
-        }
-        from = at + q.length
-    }
-    return out
+    val at = text.norm.indexOf(q)
+    if (at < 0) return emptyList()
+    val start = text.origStart[at]
+    val end = text.origEnd[at + q.length - 1]   // この位置の手前まで
+    return listOf(start until end)
 }
 
 // ============================================================
@@ -94,7 +91,8 @@ class MarkedText(val text: String, val marks: List<IntRange>)
 /**
  * 普通の検索で当たった1曲。
  * title・displayAuthor は、当たっていなくても表示用に入れる(marks が空)。
- * aliases・authors・contents は、当たった名前だけ(カードの3行目に出す。開発者の決定 D5)
+ * aliases・authors・contents は、当たった名前だけ(カードの3行目に出す。開発者の決定 D5)。
+ * ただし表示作者に当たった曲は、authors を空にする(カードに出さない。並べ順の key には入っている)
  */
 class TextHit(
     val songId: Long,
@@ -106,30 +104,37 @@ class TextHit(
     val key: HitKey
 )
 
-/** 並べるための値(docs/検索モード仕様.txt 第3節の 3.1〜3.16 に対応) */
+/** 並べるための値(docs/検索モード仕様.txt 第3節の 3.1〜3.21 に対応) */
 class HitKey(
     val titleExact: Boolean,          // 3.1
     val aliasExact: Boolean,          // 3.2
-    val titlePartial: Boolean,        // 3.3
-    val aliasPartial: Boolean,        // 3.4
-    val dispExact: Boolean,           // 3.5
-    val authorExact: Boolean,         // 3.6
-    val contentExact: Boolean,        // 3.7
-    val exactRoleCount: Int,          // 3.8 完全一致した作者が、この曲で持つ役割の数
-    val exactRelationCount: Int,      // 3.9 完全一致したコンテンツ(祖先を含む)への属し方の数
-    val dispPartial: Boolean,         // 3.10
-    val authorPartial: Boolean,       // 3.11
-    val contentPartial: Boolean,      // 3.12
-    val partialAuthorCount: Int,      // 3.13 部分一致した作者の人数
-    val partialContentCount: Int,     // 3.14 部分一致したコンテンツの数(祖先を含む)
-    val minDistance: Int,             // 3.15 部分一致したコンテンツまでの距離の最小(当たらなければ大きな値)
-    val songId: Long                  // 3.16
+    val titlePrefix: Boolean,         // 3.3
+    val aliasPrefix: Boolean,         // 3.4
+    val titlePartial: Boolean,        // 3.5
+    val aliasPartial: Boolean,        // 3.6
+    val dispExact: Boolean,           // 3.7
+    val authorExact: Boolean,         // 3.8
+    val contentExact: Boolean,        // 3.9
+    val exactRoleCount: Int,          // 3.10 完全一致した作者が、この曲で持つ役割の数
+    val exactRelationCount: Int,      // 3.11 完全一致したコンテンツ(祖先を含む)への属し方の数
+    val dispPrefix: Boolean,          // 3.12
+    val authorPrefix: Boolean,        // 3.13
+    val contentPrefix: Boolean,       // 3.14
+    val dispPartial: Boolean,         // 3.15
+    val authorPartial: Boolean,       // 3.16
+    val contentPartial: Boolean,      // 3.17
+    val partialAuthorCount: Int,      // 3.18 部分一致した作者の人数
+    val partialContentCount: Int,     // 3.19 部分一致したコンテンツの数(祖先を含む)
+    val minDistance: Int,             // 3.20 部分一致したコンテンツまでの距離の最小(当たらなければ大きな値)
+    val songId: Long                  // 3.21
 )
 
-/** 3.1〜3.16 の順に比べる。前に来るべきものが小さい(sortedWith にそのまま渡せる) */
+/** 3.1〜3.21 の順に比べる。前に来るべきものが小さい(sortedWith にそのまま渡せる) */
 internal val compareHits: Comparator<HitKey> = compareBy<HitKey>(
     { !it.titleExact },
     { !it.aliasExact },
+    { !it.titlePrefix },
+    { !it.aliasPrefix },
     { !it.titlePartial },
     { !it.aliasPartial },
     { !it.dispExact },
@@ -137,6 +142,9 @@ internal val compareHits: Comparator<HitKey> = compareBy<HitKey>(
     { !it.contentExact },
     { -it.exactRoleCount },
     { -it.exactRelationCount },
+    { !it.dispPrefix },
+    { !it.authorPrefix },
+    { !it.contentPrefix },
     { !it.dispPartial },
     { !it.authorPartial },
     { !it.contentPartial },
@@ -163,13 +171,13 @@ fun textSearch(source: BagSource, x: String): List<TextHit> {
     if (q.isEmpty()) return emptyList()
 
     // ---- 作者: 名義ごとに当たりを調べ、作者ごとにまとめる ----
-    class NameMatch(val exact: Boolean, val marked: MarkedText)
+    class NameMatch(val exact: Boolean, val prefix: Boolean, val marked: MarkedText)
     val artistMatches = HashMap<Long, MutableList<NameMatch>>()
     for (n in source.artistNames()) {
         val nt = normWithMap(n.text)
         val r = matchRanges(nt, q)
         if (r.isEmpty()) continue
-        artistMatches.getOrPut(n.id) { mutableListOf() } += NameMatch(isExact(nt, q), MarkedText(n.text, r))
+        artistMatches.getOrPut(n.id) { mutableListOf() } += NameMatch(isExact(nt, q), isPrefix(nt, q), MarkedText(n.text, r))
     }
 
     // ---- コンテンツ: 名前ごとに当たりを調べ、コンテンツごとにまとめる ----
@@ -178,7 +186,7 @@ fun textSearch(source: BagSource, x: String): List<TextHit> {
         val nt = normWithMap(n.text)
         val r = matchRanges(nt, q)
         if (r.isEmpty()) continue
-        contentMatches.getOrPut(n.id) { mutableListOf() } += NameMatch(isExact(nt, q), MarkedText(n.text, r))
+        contentMatches.getOrPut(n.id) { mutableListOf() } += NameMatch(isExact(nt, q), isPrefix(nt, q), MarkedText(n.text, r))
     }
     val parentOf = HashMap<Long, Long?>()
     for (c in source.contents()) parentOf[c.id] = c.parentId
@@ -208,15 +216,18 @@ fun textSearch(source: BagSource, x: String): List<TextHit> {
         val tn = normWithMap(song.title)
         val titleRanges = matchRanges(tn, q)
         val titleExact = isExact(tn, q)
+        val titlePrefix = isPrefix(tn, q)
 
         // 別名(当たったものだけ)
         var aliasExact = false
+        var aliasPrefix = false
         val aliasHits = ArrayList<MarkedText>()
         for (a in aliasesBySong[song.id].orEmpty()) {
             val an = normWithMap(a)
             val r = matchRanges(an, q)
             if (r.isEmpty()) continue
             if (isExact(an, q)) aliasExact = true
+            if (isPrefix(an, q)) aliasPrefix = true
             aliasHits += MarkedText(a, r)
         }
 
@@ -224,14 +235,17 @@ fun textSearch(source: BagSource, x: String): List<TextHit> {
         val dn = normWithMap(song.displayAuthor)
         val dispRanges = matchRanges(dn, q)
         val dispExact = isExact(dn, q)
+        val dispPrefix = isPrefix(dn, q)
 
         // 作者: 役割ごとに1行(同じ作者が作曲・歌唱なら2行)
         var exactRoleCount = 0
         val partialArtists = LinkedHashSet<Long>()
         var authorExact = false
+        var authorPrefix = false
         for (cr in creditsBySong[song.id].orEmpty()) {
             val m = artistMatches[cr.artistId] ?: continue
             partialArtists += cr.artistId
+            if (m.any { it.prefix }) authorPrefix = true
             if (m.any { it.exact }) {
                 authorExact = true
                 exactRoleCount++
@@ -243,6 +257,7 @@ fun textSearch(source: BagSource, x: String): List<TextHit> {
         // コンテンツ: 属し方ごとに1行。祖先まで見る
         var exactRelationCount = 0
         var contentExact = false
+        var contentPrefix = false
         val partialContents = LinkedHashSet<Long>()
         var minDistance = NO_DISTANCE
         for (sc in contentsBySong[song.id].orEmpty()) {
@@ -253,6 +268,7 @@ fun textSearch(source: BagSource, x: String): List<TextHit> {
                 partialContents += cid
                 if (d < minDistance) minDistance = d
                 if (contentMatches[cid].orEmpty().any { it.exact }) rowExact = true
+                if (contentMatches[cid].orEmpty().any { it.prefix }) contentPrefix = true
             }
             if (rowExact) {
                 contentExact = true
@@ -271,11 +287,14 @@ fun textSearch(source: BagSource, x: String): List<TextHit> {
             title = MarkedText(song.title, titleRanges),
             displayAuthor = MarkedText(song.displayAuthor, dispRanges),
             aliases = aliasHits,
-            authors = authorHits,
+            // 表示作者に当たったなら、作者の行は出さない(開発者の決定 2026-12-14)
+            authors = if (dispRanges.isNotEmpty()) emptyList() else authorHits,
             contents = contentHits,
             key = HitKey(
                 titleExact = titleExact,
                 aliasExact = aliasExact,
+                titlePrefix = titlePrefix,
+                aliasPrefix = aliasPrefix,
                 titlePartial = titleRanges.isNotEmpty(),
                 aliasPartial = aliasHits.isNotEmpty(),
                 dispExact = dispExact,
@@ -283,6 +302,9 @@ fun textSearch(source: BagSource, x: String): List<TextHit> {
                 contentExact = contentExact,
                 exactRoleCount = exactRoleCount,
                 exactRelationCount = exactRelationCount,
+                dispPrefix = dispPrefix,
+                authorPrefix = authorPrefix,
+                contentPrefix = contentPrefix,
                 dispPartial = dispRanges.isNotEmpty(),
                 authorPartial = partialArtists.isNotEmpty(),
                 contentPartial = partialContents.isNotEmpty(),

@@ -211,15 +211,27 @@ fun SearchScreen(
                 textHits = hits
                 bagSongs = emptyList()
                 bagSorted = emptyList()
-                // 2. 再生バッグ語として読めたら、評価して足す(読めなければ黙って飛ばす)
+                // 2. 再生バッグ語として読めたら、評価して足す(読めなければ黙って飛ばす)。
+                //    正規表現は、合計 BagRegexLimit.PLAY_MS(優しめ)で時間切れにする。時間切れなら、普通の検索の結果だけ出す
+                var slow = false
                 val found = withContext(Dispatchers.IO) {
                     val plan = bagCheck(x).plan ?: return@withContext emptyList<BagSong>()
-                    BagEvaluator(RoomBagSource(db.bagDao())).evaluate(plan).songs
+                    try {
+                        BagEvaluator(RoomBagSource(db.bagDao()), regexLimitMs = BagRegexLimit.PLAY_MS).evaluate(plan).songs
+                    } catch (e: BagRegexTimeoutException) {
+                        slow = true
+                        emptyList()
+                    }
                 }
                 val ids = hits.map { it.songId }.toHashSet()
                 bagSongs = found.filter { it.id !in ids }
                 bagSorted = sortBagSongs(bagSongs, sortKey, sortAsc)
-                if (hits.isEmpty() && bagSongs.isEmpty()) message = "見つかりませんでした"
+                message = when {
+                    slow -> "正規表現に時間がかかりすぎたので(合計${regexLimitText(BagRegexLimit.PLAY_MS)}を超えた)、" +
+                        "再生バッグ語としての結果は出していません"
+                    hits.isEmpty() && bagSongs.isEmpty() -> "見つかりませんでした"
+                    else -> null
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -405,8 +417,12 @@ fun SearchScreen(
             open = infoSongId != null,
             topBar = contentPadding.calculateTopPadding(),
             bottomBar = bottomBar,
+            cardBottom = contentPadding.calculateBottomPadding(),   // 真ん中の再生ボタンより上でカードを終える
             songId = infoSongId,
+            forShuffle = false,   // 検索モードのカード: 検索からの再生で流れていれば、そちらのシークバー
+            player = player,
             backEnabled = active,
+            onEdit = { editingId = it },   // 修正画面を開く(閉じると、カードに戻る)
             onClose = { infoSongId = null }
         )
     }

@@ -36,6 +36,20 @@ object SearchPlayback {
     val now = MutableStateFlow(SearchNow(null, false))
 }
 
+/** プレイヤーのいまの曲と位置。songId = いまの曲(無ければ null)、positionMs・durationMs = 位置と長さ(ミリ秒) */
+class PlayerPosition(val songId: Long?, val positionMs: Long, val durationMs: Long)
+
+/**
+ * 2つのプレイヤーの「いまの曲・位置・長さ」を読む口。本体(PlaybackService)が動いている間だけ入っている。
+ * 曲の情報のカードのシークバーが、開いている間だけ読む(InfoCard.kt)。
+ * 同じプロセス・同じスレッド(画面の処理のスレッド)なので、プレイヤーを直接読む(MediaController を通すと、
+ * 曲が変わった直後の位置が古いままになることがあったため。2026-12-14)
+ */
+object PlayerPositions {
+    @Volatile var shuffle: (() -> PlayerPosition)? = null
+    @Volatile var search: (() -> PlayerPosition)? = null
+}
+
 class PlayerConnection(private val context: Context) {
 
     // ---------- 画面が読む状態 ----------
@@ -141,6 +155,36 @@ class PlayerConnection(private val context: Context) {
             it.stop()
             it.clearMediaItems()
         }
+    }
+
+    // ---------- 曲の情報のカードから(InfoCard.kt) ----------
+
+    // シークバーからの操作。search = 検索からの再生のほうか
+    fun cardSeek(search: Boolean, positionMs: Long) = sendCard(PLAYBACK_CMD_CARD_SEEK, search, positionMs)
+    fun cardRestart(search: Boolean) = sendCard(PLAYBACK_CMD_CARD_RESTART, search, 0L)
+    fun cardSkip(search: Boolean) = sendCard(PLAYBACK_CMD_CARD_SKIP, search, 0L)
+
+    private fun sendCard(action: String, search: Boolean, positionMs: Long) {
+        val args = Bundle().apply {
+            putInt(PLAYBACK_ARG_TARGET, if (search) CARD_TARGET_SEARCH else CARD_TARGET_SHUFFLE)
+            putLong(PLAYBACK_ARG_POSITION_MS, positionMs)
+        }
+        controller?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args)
+    }
+
+    // アンコール: シャッフル再生の次の曲を、この曲にする。できたかを onResult に返す
+    fun encore(songId: Long, onResult: (Boolean) -> Unit) {
+        val c = controller ?: return onResult(false)
+        val args = Bundle().apply { putLong(PLAYBACK_ARG_SONG_ID, songId) }
+        val result = c.sendCustomCommand(SessionCommand(PLAYBACK_CMD_ENCORE, Bundle.EMPTY), args)
+        result.addListener({
+            val ok = try {
+                result.get().extras.getBoolean(PLAYBACK_RESULT_STARTED, false)
+            } catch (e: Exception) {
+                false
+            }
+            onResult(ok)
+        }, ContextCompat.getMainExecutor(context))
     }
 
     // ---------- 検索からの再生(シャッフル再生とは別) ----------

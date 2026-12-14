@@ -17,7 +17,6 @@ package com.example.aleatorolmusic
 import java.math.BigDecimal
 import java.time.DateTimeException
 import java.time.LocalDate
-import java.util.regex.PatternSyntaxException
 
 /** 検査の結果。plan と error のどちらか一方だけが入る */
 class BagCheckResult(
@@ -155,28 +154,14 @@ class BagChecker(private val source: String) {
 
     /** 正規表現のパターン。コンパイルできなければ V1 */
     private fun regexOf(node: BagNode.RegexLit): BagPattern {
+        // コンパイルは Joni で行う(BagRegex.kt。組み合わせ爆発しても時間で止められるように)。
+        // エラーの説明は、よくあるものだけ日本語にしてある(BagRegex.reasonOf)
         val re = try {
-            Regex(node.text)
-        } catch (e: PatternSyntaxException) {
-            fail(BagErrorCode.V1, node, "正規表現が正しくありません(${regexReason(e)})。")
-        } catch (e: IllegalArgumentException) {
-            fail(BagErrorCode.V1, node, "正規表現が正しくありません(${e.message})。")
+            BagRegex.compile(node.text)
+        } catch (e: BagRegexSyntaxException) {
+            fail(BagErrorCode.V1, node, "正規表現が正しくありません(${e.reason})。")
         }
         return BagPattern(BagMatch.Regex, node.text, null, re, "Regex:${node.text}")
-    }
-
-    /** 正規表現のエラーを、よくあるものだけ日本語にする */
-    private fun regexReason(e: PatternSyntaxException): String {
-        val d = e.description ?: ""
-        return when {
-            d.startsWith("Unclosed character class") -> "[ が閉じていません"
-            d.startsWith("Unclosed group") -> "( が閉じていません"
-            d.startsWith("Unmatched closing ')'") -> ") に対応する ( がありません"
-            d.startsWith("Dangling meta character") -> "繰り返しの記号 ${e.pattern.getOrNull(e.index) ?: ""} の前に、繰り返す文字がありません"
-            d.startsWith("Illegal repetition") -> "{ の使い方が正しくありません。文字としての { は \\{ と書きます"
-            d.contains("escape sequence") -> "\\ の使い方が正しくありません"
-            else -> d
-        }
     }
 
     // ---------- {...} ----------

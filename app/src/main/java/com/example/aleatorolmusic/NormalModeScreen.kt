@@ -24,6 +24,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,6 +40,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,6 +71,7 @@ private val AUTHOR_SIZE = 14.sp
  * @param bottomBar 下のバーの高さ(曲の情報のカードで、ここより上を暗くする)
  * @param nowSongId いま流れている曲の ID(停止中は null)
  * @param nowPlaying いま流れている曲の曲名・表示作者(読み込み中・停止中は null)
+ * @param player 再生の窓口(曲の情報のカードのシークバー・アンコールで使う)
  * @param active いま見えているか(隠れている間は、戻るボタンに反応しない)
  */
 @Composable
@@ -78,12 +81,29 @@ fun NormalModeScreen(
     bottomBar: Dp,
     nowSongId: Long?,
     nowPlaying: NowPlayingInfo?,
+    player: PlayerConnection,
     active: Boolean
 ) {
     val context = LocalContext.current
     val mainBags by remember { MainBagsStore.state(context) }.collectAsState()
     val notifyLevel by remember { NotifyStore.state(context) }.collectAsState()
     var cardOpen by remember { mutableStateOf(false) }   // 曲の情報のカードを出しているか
+    var editingId by remember { mutableStateOf<Long?>(null) }   // カードの鉛筆から開いた修正画面の曲(開いていなければ null)
+
+    // 修正画面(カードの鉛筆から)。開いている間は、通常モードの代わりに出す。閉じると、カードに戻る。
+    // 開いたときの曲のまま(その間に次の曲へ進んでも、修正画面の曲は変わらない)
+    val editing = editingId
+    if (editing != null) {
+        key(editing) {
+            SongEditScreen(
+                songId = editing,
+                onClose = { editingId = null },
+                contentPadding = PaddingValues(top = topPad, bottom = bottomPad),
+                backEnabled = active
+            )
+        }
+        return
+    }
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -153,8 +173,12 @@ fun NormalModeScreen(
             open = cardOpen,
             topBar = topPad,
             bottomBar = bottomBar,
+            cardBottom = bottomPad,   // 真ん中の再生ボタンより上でカードを終える
             songId = nowSongId,
+            forShuffle = true,   // 通常モードのカード: いつもシャッフル再生の曲(シークバーもシャッフル再生)
+            player = player,
             backEnabled = active,
+            onEdit = { editingId = it },
             onClose = { cardOpen = false }
         )
     }

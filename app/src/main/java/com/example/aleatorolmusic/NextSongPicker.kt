@@ -94,7 +94,8 @@ object NextSongPicker {
             }
             if (m.weight == 0) return emptyList()   // 出やすさ 0 → 評価しない
             val ids = try {
-                BagEvaluator(RoomBagSource(db.bagDao())).evaluate(plan).ids
+                // 正規表現は、合計 BagRegexLimit.PLAY_MS(優しめ)で時間切れにする。時間切れも「評価できなかった」として下で通知
+                BagEvaluator(RoomBagSource(db.bagDao()), regexLimitMs = BagRegexLimit.PLAY_MS).evaluate(plan).ids
             } catch (e: Exception) {
                 notifyError(
                     context,

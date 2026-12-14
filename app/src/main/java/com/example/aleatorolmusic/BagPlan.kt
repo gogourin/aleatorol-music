@@ -80,14 +80,14 @@ enum class BagMatch { Has, Exact, Starts, Ends, Regex }
  * パターン1つ。
  * @param text   探す文字。quote が Single('...')なら、正規化済み(normalizeName)
  * @param quote  引用符の種類。正規表現なら null
- * @param regex  正規表現(コンパイル済み)。正規表現でなければ null
+ * @param regex  正規表現(コンパイル済み。BagRegex.kt の Joni)。正規表現でなければ null
  * @param key    書き方が同じかを比べるための文字列
  */
 data class BagPattern(
     val match: BagMatch,
     val text: String,
     val quote: BagQuote?,
-    val regex: Regex?,
+    val regex: BagRegex?,
     val key: String
 )
 

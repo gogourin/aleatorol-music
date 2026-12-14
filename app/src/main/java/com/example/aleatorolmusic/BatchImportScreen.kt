@@ -431,9 +431,19 @@ fun BatchImportScreen(
                     }
                     if (st.stuck.isNotEmpty()) {
                         Text("入力に残った: ${st.stuck.size}曲", color = AppColors.White)
-                        for (s in st.stuck) Text("・$s", color = AppColors.DarkWhite, fontSize = 13.sp)
+                        // ファイル名はコピーできる(ファイル管理アプリで探すため)。「・」はコピーしない
+                        for (s in st.stuck) {
+                            Row {
+                                Text("・", color = AppColors.DarkWhite, fontSize = 13.sp)
+                                CopyableText(s, color = AppColors.DarkWhite, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
-                    Text("記録: ${st.logFolder}/記録.txt", color = AppColors.DarkWhite, fontSize = 12.sp)
+                    // 記録の場所はコピーできる。「記録: 」はコピーしない
+                    Row {
+                        Text("記録: ", color = AppColors.DarkWhite, fontSize = 12.sp)
+                        CopyableText("${st.logFolder}/記録.txt", color = AppColors.DarkWhite, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    }
                     if (!st.finished) {
                         AppButton(
                             if (cancelRequested) "この曲が終わったら止めます" else "中断",
@@ -466,7 +476,7 @@ fun BatchImportScreen(
                     is BatchPlan.Skip -> "→ 出力へ(${plan.reason.folder}): ${plan.detail}"
                 }
                 Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                    Text(rel, color = AppColors.White, fontSize = 13.sp)
+                    CopyableText(rel, color = AppColors.White, fontSize = 13.sp)   // ファイル名はコピーできる
                     Text(text, color = AppColors.DarkWhite, fontSize = 12.sp)
                 }
             }

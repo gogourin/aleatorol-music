@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
@@ -93,13 +92,18 @@ fun AuthorSplitDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (!confirming) {
-                    // 分割元の「ID と名義」は、コピーできる文字にする(長押しで選んで、コピー)。
-                    // 分割先の欄に名義を書き写すときに使う。「分割元: 」の見出しは選べないように外に出す
+                    // 分割元の名義は、コピーできる文字にする(長押しで選んで、コピー。CopyableText.kt)。
+                    // 分割先の欄に名義を書き写すときに使う。
+                    // 「分割元: ID 12(」と「)」はコピーしたくないので、ふつうの文字にして左右に分ける。
+                    // 名義が長くて折り返したら、「)」は名義の最後の行の右に出る
                     Row {
-                        Text("分割元: ", color = AppColors.White)
-                        SelectionContainer(Modifier.weight(1f)) {
-                            Text(sourceLabel, color = AppColors.White)
-                        }
+                        Text("分割元: ID $sourceId(", color = AppColors.White)
+                        CopyableText(
+                            sourceNames.joinToString(" / ") { show(it) },
+                            color = AppColors.White,
+                            modifier = Modifier.weight(1f, fill = false)   // 名義の長さぶんだけ(長ければ折り返す)
+                        )
+                        Text(")", color = AppColors.White, modifier = Modifier.align(Alignment.Bottom))
                     }
                 }
                 Column(

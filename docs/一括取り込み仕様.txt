@@ -191,6 +191,7 @@
     理由ごとの内訳、追加の作者・コンテンツの検索(NameSearchDialog)、選択肢をその場で足す(PickDialog の onAdd)、
     開いたときの孤児の確認(scanOrphans → [戻す]で releaseOrphans)。実行中は画面を消さない。
     [実行]は、下見のあとにフォルダもルールも変えていないときだけ押せる。
+    下見の一覧のファイル名・「入力に残った」ファイル名・記録の場所は、長押しで選んでコピーできる(CopyableText.kt。2026-12-14)。
 ・RegisterScreen.kt: [一括取り込み]ボタンと、画面の切り替え(batchOpen)。
 ・ArtistDao.kt / ContentDao.kt: idsByNorm(正規化した名前が一致する ID の一覧)、artistExists を追加。
 ・MainActivity.kt: デバッグ用メニューの「取り込み」タブを外した。

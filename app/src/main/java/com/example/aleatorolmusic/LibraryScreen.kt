@@ -391,7 +391,8 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
                 singleLine = false
             )
             // エラーや評価の結果が返ってくる場所
-            resultText?.let { Text(it, color = AppColors.White) }
+            // コピーできる文字(長押しで選んで、コピー。CopyableText.kt)。エラーの文を人に見せる・メモするため
+            resultText?.let { CopyableText(it, color = AppColors.White) }
             // [評価]は左、[保存]は右詰め
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 AppButton(if (working) "処理中…" else "評価", { runEvaluate() }, enabled = !working)

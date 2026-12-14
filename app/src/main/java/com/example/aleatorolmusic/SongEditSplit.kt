@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
@@ -91,7 +92,16 @@ fun AuthorSplitDialog(
                 Modifier.heightIn(max = maxHeight),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (!confirming) Text("分割元: $sourceLabel", color = AppColors.White)
+                if (!confirming) {
+                    // 分割元の「ID と名義」は、コピーできる文字にする(長押しで選んで、コピー)。
+                    // 分割先の欄に名義を書き写すときに使う。「分割元: 」の見出しは選べないように外に出す
+                    Row {
+                        Text("分割元: ", color = AppColors.White)
+                        SelectionContainer(Modifier.weight(1f)) {
+                            Text(sourceLabel, color = AppColors.White)
+                        }
+                    }
+                }
                 Column(
                     Modifier
                         .weight(1f, fill = false)

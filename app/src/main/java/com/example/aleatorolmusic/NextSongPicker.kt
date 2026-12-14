@@ -211,13 +211,13 @@ object NextSongPicker {
 
     // 検索からの再生用: 曲IDで指定した1曲を、再生できる形にする。
     // 曲が無い・ファイルの場所が決まっていない・保存場所が未設定なら null。DBを読むので、IOスレッドで呼ぶこと
-    suspend fun itemForSong(context: Context, songId: Long): MediaItem? {
+    suspend fun itemForSong(context: Context, songId: Long, from: String = "検索"): MediaItem? {
         val dirs = loadStorageDirs(context) ?: return null
         val song = AppDatabase.get(context).songDao().getById(songId) ?: return null
         val path = song.filePath ?: return null
         return itemOf(
             dirs, song.id, song.title, path,
-            playbackGainDb(song.loudnessLufs, song.trackPeak, song.volumeChoice), "検索"
+            playbackGainDb(song.loudnessLufs, song.trackPeak, song.volumeChoice), from
         )
     }
 

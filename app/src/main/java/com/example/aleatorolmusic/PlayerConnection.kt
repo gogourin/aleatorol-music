@@ -34,6 +34,11 @@ data class SearchNow(val songId: Long?, val playWhenReady: Boolean)
 /** 検索からの再生の状態の置き場(書くのは PlaybackService、読むのは SearchScreen) */
 object SearchPlayback {
     val now = MutableStateFlow(SearchNow(null, false))
+    /**
+     * 検索からの再生の「いまの位置(ミリ秒)と長さ(ミリ秒)」を読む口。本体が動いている間だけ入っている。
+     * 曲の情報のカードのシークバーが、開いている間だけ読む(InfoCard.kt)。画面と同じスレッドから呼ぶこと
+     */
+    @Volatile var position: (() -> Pair<Long, Long>)? = null
 }
 
 class PlayerConnection(private val context: Context) {
@@ -141,6 +146,43 @@ class PlayerConnection(private val context: Context) {
             it.stop()
             it.clearMediaItems()
         }
+    }
+
+    // ---------- 曲の情報のカードから(InfoCard.kt) ----------
+
+    /** シャッフル再生の「いまの位置(ミリ秒)と長さ(ミリ秒)」。つながっていない・曲が無いなら null */
+    fun shufflePosition(): Pair<Long, Long>? {
+        val c = controller ?: return null
+        if (c.currentMediaItem == null) return null
+        return c.currentPosition to c.duration
+    }
+
+    // シークバーからの操作。search = 検索からの再生のほうか
+    fun cardSeek(search: Boolean, positionMs: Long) = sendCard(PLAYBACK_CMD_CARD_SEEK, search, positionMs)
+    fun cardRestart(search: Boolean) = sendCard(PLAYBACK_CMD_CARD_RESTART, search, 0L)
+    fun cardSkip(search: Boolean) = sendCard(PLAYBACK_CMD_CARD_SKIP, search, 0L)
+
+    private fun sendCard(action: String, search: Boolean, positionMs: Long) {
+        val args = Bundle().apply {
+            putInt(PLAYBACK_ARG_TARGET, if (search) CARD_TARGET_SEARCH else CARD_TARGET_SHUFFLE)
+            putLong(PLAYBACK_ARG_POSITION_MS, positionMs)
+        }
+        controller?.sendCustomCommand(SessionCommand(action, Bundle.EMPTY), args)
+    }
+
+    // アンコール: シャッフル再生の次の曲を、この曲にする。できたかを onResult に返す
+    fun encore(songId: Long, onResult: (Boolean) -> Unit) {
+        val c = controller ?: return onResult(false)
+        val args = Bundle().apply { putLong(PLAYBACK_ARG_SONG_ID, songId) }
+        val result = c.sendCustomCommand(SessionCommand(PLAYBACK_CMD_ENCORE, Bundle.EMPTY), args)
+        result.addListener({
+            val ok = try {
+                result.get().extras.getBoolean(PLAYBACK_RESULT_STARTED, false)
+            } catch (e: Exception) {
+                false
+            }
+            onResult(ok)
+        }, ContextCompat.getMainExecutor(context))
     }
 
     // ---------- 検索からの再生(シャッフル再生とは別) ----------

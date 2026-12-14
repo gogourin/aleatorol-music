@@ -110,6 +110,23 @@ const val PLAYBACK_ARG_SONG_ID = "songId"
 const val PLAYBACK_CMD_SEARCH_PAUSE = "com.example.aleatorolmusic.SEARCH_PAUSE"
 const val PLAYBACK_CMD_SEARCH_RESUME = "com.example.aleatorolmusic.SEARCH_RESUME"
 
+// 独自の命令: 曲の情報のカード(InfoCard.kt)のシークバーから(docs/再生仕様.txt 第5節)。
+// どちらのプレイヤーかを PLAYBACK_ARG_TARGET に入れる(CARD_TARGET_SHUFFLE / CARD_TARGET_SEARCH)
+//   PLAYBACK_CMD_CARD_SEEK    … この位置へ動かす(PLAYBACK_ARG_POSITION_MS)
+//   PLAYBACK_CMD_CARD_RESTART … 最初から再生し直す(いまの再生を行方不明で閉じて、同じ曲の新しい再生として始める)
+//   PLAYBACK_CMD_CARD_SKIP    … スキップ(シャッフル再生: 次の曲へ / 検索からの再生: やめて、止めていたシャッフル再生を再開)
+const val PLAYBACK_CMD_CARD_SEEK = "com.example.aleatorolmusic.CARD_SEEK"
+const val PLAYBACK_CMD_CARD_RESTART = "com.example.aleatorolmusic.CARD_RESTART"
+const val PLAYBACK_CMD_CARD_SKIP = "com.example.aleatorolmusic.CARD_SKIP"
+const val PLAYBACK_ARG_TARGET = "target"
+const val PLAYBACK_ARG_POSITION_MS = "positionMs"
+const val CARD_TARGET_SHUFFLE = 0
+const val CARD_TARGET_SEARCH = 1
+
+// 独自の命令「アンコール」: シャッフル再生の次の曲を、この曲(PLAYBACK_ARG_SONG_ID)にする。
+// 結果は PLAYBACK_RESULT_STARTED(false = シャッフル再生をしていない・ファイルが無い)
+const val PLAYBACK_CMD_ENCORE = "com.example.aleatorolmusic.ENCORE"
+
 // 読み込みの設定(案B。docs/再生仕様.txt 第8節)。
 // 先読みが LOAD_MIN_BUFFER_MS を切ったら読み始め、LOAD_MAX_BUFFER_MS 先まで(または LOAD_TARGET_BYTES まで)読んだら止める。
 // 読み始めと読み終わりの差を大きくして、「たまに一気に読む」形にする(標準は 50秒/50秒 で、少しずつ何度も読む)
@@ -173,6 +190,8 @@ class PlaybackService : MediaSessionService() {
         sp.addListener(SearchEvents(sp))
         searchPlayer = sp
         searchLevel = AudioLevel(sp, isShuffle = false).also { it.setOffload(true) }
+        // 曲の情報のカードのシークバーが、検索からの再生の位置を読む口(同じプロセス・同じスレッドなので直接読む)
+        SearchPlayback.position = { sp.currentPosition to sp.duration }
         // デバッグ表示用(OffloadStatus.kt): CPU を休ませているか
         player.addAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
             override fun onSleepingForOffloadChanged(sleepingForOffload: Boolean) {
@@ -321,6 +340,7 @@ class PlaybackService : MediaSessionService() {
         searchPlayer?.release()
         searchPlayer = null
         SearchPlayback.now.value = SearchNow(null, false)
+        SearchPlayback.position = null
         OffloadStatus.reset()
         session?.run {
             player.release()
@@ -348,6 +368,72 @@ class PlaybackService : MediaSessionService() {
         player.setMediaItem(item)
         player.prepare()
         player.play()
+        return true
+    }
+
+    // ---------- 曲の情報のカードからの操作(InfoCard.kt。docs/再生仕様.txt 第5節) ----------
+
+    // シークバーで動かした位置へ。search = 検索からの再生のプレイヤーか
+    private fun cardSeek(shuffle: Player, search: Boolean, positionMs: Long) {
+        val p: Player = if (search) searchPlayer ?: return else shuffle
+        if (p.mediaItemCount == 0) return
+        p.seekTo(positionMs.coerceAtLeast(0L))
+    }
+
+    // 最初から再生し直す: いまの再生をすぐに行方不明で閉じて、同じ曲を新しい再生として始める(再生履歴に新しい行)
+    private fun cardRestart(shuffle: Player, search: Boolean) {
+        if (search) {
+            val sp = searchPlayer ?: return
+            val id = sp.currentMediaItem?.mediaId?.toLongOrNull() ?: return
+            closeSearchSession(PlayResult.LOST, sp.currentPosition, sp.duration)
+            sp.seekTo(0L)
+            beginSearchSession(id)
+            return
+        }
+        if (shuffle.mediaItemCount == 0) return
+        endSession(PlayResult.LOST, shuffle.currentPosition, shuffle.duration)   // playing = null になる
+        // 頭へ戻す。3秒以上流していたなら、ここで onPositionDiscontinuity の「冒頭に巻き戻された」が呼ばれて
+        // 新しい再生が始まる(閉じる分は上で閉じたので何もしない)。呼ばれなかったときは、下で始める
+        shuffle.seekTo(shuffle.currentMediaItemIndex, 0L)
+        if (playing == null) beginSession(shuffle.currentMediaItem)
+    }
+
+    // スキップ。シャッフル再生: 次の曲へ(ふつうのスキップと同じ。飛ばす前の位置が c)。
+    // 検索からの再生: スキップとして閉じてやめ、検索の曲のために一時停止していたシャッフル再生を再開する
+    private fun cardSkip(shuffle: Player, search: Boolean) {
+        if (!search) {
+            if (shuffle.mediaItemCount > 0) shuffle.seekToNextMediaItem()
+            return
+        }
+        val sp = searchPlayer ?: return
+        if (sp.mediaItemCount == 0) return
+        closeSearchSession(PlayResult.SKIP, sp.currentPosition, sp.duration)
+        stopSearch()
+        if (resumeShuffleAfterSearch) {
+            resumeShuffleAfterSearch = false
+            if (shuffle.mediaItemCount > 0) shuffle.play()
+        }
+    }
+
+    // アンコール: シャッフル再生の次の曲を、この曲にする(すでに選んであった次の曲は捨てる)。
+    // シャッフル再生をしていない・ファイルが無いなら、何も変えずに false
+    private suspend fun encore(shuffle: Player, songId: Long): Boolean {
+        if (shuffle.mediaItemCount == 0) return false
+        appendJob?.cancel()   // いま次の曲を選んでいる途中なら、やめる(あとから足されないように)
+        val item = withContext(Dispatchers.IO) {
+            val found = NextSongPicker.itemForSong(this@PlaybackService, songId, "アンコール")
+                ?: return@withContext null                                   // 曲が無い・置き場が分からない
+            val uri = found.localConfiguration?.uri ?: return@withContext null
+            val path = uri.path ?: return@withContext null
+            if (!java.io.File(path).exists()) return@withContext null      // ファイルが無い
+            SongMemoryCache.load(uri)
+            found
+        } ?: return false
+        if (shuffle.mediaItemCount == 0) return false   // 選んでいる間に再生破棄された
+        val next = shuffle.currentMediaItemIndex + 1
+        if (next < shuffle.mediaItemCount) shuffle.removeMediaItems(next, shuffle.mediaItemCount)
+        shuffle.addMediaItem(item)
+        trimMemory()   // 捨てた次の曲を、メモリからも捨てる
         return true
     }
 
@@ -848,6 +934,10 @@ class PlaybackService : MediaSessionService() {
                 .add(SessionCommand(PLAYBACK_CMD_PLAY_SONG, Bundle.EMPTY))
                 .add(SessionCommand(PLAYBACK_CMD_SEARCH_PAUSE, Bundle.EMPTY))
                 .add(SessionCommand(PLAYBACK_CMD_SEARCH_RESUME, Bundle.EMPTY))
+                .add(SessionCommand(PLAYBACK_CMD_CARD_SEEK, Bundle.EMPTY))
+                .add(SessionCommand(PLAYBACK_CMD_CARD_RESTART, Bundle.EMPTY))
+                .add(SessionCommand(PLAYBACK_CMD_CARD_SKIP, Bundle.EMPTY))
+                .add(SessionCommand(PLAYBACK_CMD_ENCORE, Bundle.EMPTY))
                 .build()
             val playerCommands = base.availablePlayerCommands.buildUpon()
                 .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
@@ -884,6 +974,26 @@ class PlaybackService : MediaSessionService() {
                     val done = SettableFuture.create<SessionResult>()
                     done.set(SessionResult(SessionResult.RESULT_SUCCESS))
                     return done
+                }
+                PLAYBACK_CMD_CARD_SEEK, PLAYBACK_CMD_CARD_RESTART, PLAYBACK_CMD_CARD_SKIP -> {
+                    val search = args.getInt(PLAYBACK_ARG_TARGET, CARD_TARGET_SHUFFLE) == CARD_TARGET_SEARCH
+                    when (customCommand.customAction) {
+                        PLAYBACK_CMD_CARD_SEEK -> cardSeek(session.player, search, args.getLong(PLAYBACK_ARG_POSITION_MS, 0L))
+                        PLAYBACK_CMD_CARD_RESTART -> cardRestart(session.player, search)
+                        else -> cardSkip(session.player, search)
+                    }
+                    val done = SettableFuture.create<SessionResult>()
+                    done.set(SessionResult(SessionResult.RESULT_SUCCESS))
+                    return done
+                }
+                PLAYBACK_CMD_ENCORE -> {
+                    val result = SettableFuture.create<SessionResult>()
+                    scope.launch {
+                        val ok = encore(session.player, args.getLong(PLAYBACK_ARG_SONG_ID, 0L))
+                        val extras = Bundle().apply { putBoolean(PLAYBACK_RESULT_STARTED, ok) }
+                        result.set(SessionResult(SessionResult.RESULT_SUCCESS, extras))
+                    }
+                    return result
                 }
                 else -> return super.onCustomCommand(session, controller, customCommand, args)
             }

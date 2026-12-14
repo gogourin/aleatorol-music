@@ -69,6 +69,7 @@ private val AUTHOR_SIZE = 14.sp
  * @param bottomBar 下のバーの高さ(曲の情報のカードで、ここより上を暗くする)
  * @param nowSongId いま流れている曲の ID(停止中は null)
  * @param nowPlaying いま流れている曲の曲名・表示作者(読み込み中・停止中は null)
+ * @param player 再生の窓口(曲の情報のカードのシークバー・アンコールで使う)
  * @param active いま見えているか(隠れている間は、戻るボタンに反応しない)
  */
 @Composable
@@ -78,6 +79,7 @@ fun NormalModeScreen(
     bottomBar: Dp,
     nowSongId: Long?,
     nowPlaying: NowPlayingInfo?,
+    player: PlayerConnection,
     active: Boolean
 ) {
     val context = LocalContext.current
@@ -154,6 +156,7 @@ fun NormalModeScreen(
             topBar = topPad,
             bottomBar = bottomBar,
             songId = nowSongId,
+            player = player,
             backEnabled = active,
             onClose = { cardOpen = false }
         )

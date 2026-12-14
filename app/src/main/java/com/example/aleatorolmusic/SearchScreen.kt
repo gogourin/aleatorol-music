@@ -406,6 +406,7 @@ fun SearchScreen(
             topBar = contentPadding.calculateTopPadding(),
             bottomBar = bottomBar,
             songId = infoSongId,
+            player = player,
             backEnabled = active,
             onClose = { infoSongId = null }
         )

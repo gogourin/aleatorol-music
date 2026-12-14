@@ -85,6 +85,8 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
+import androidx.media3.common.ForwardingPlayer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -93,6 +95,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 // 画面から送る独自の命令「新しく再生を始める(1曲目を選んで鳴らす)」の名前。
 // ふつうの play() は「いまの曲を鳴らす」なので、停止中(曲が無い)からの開始は、この命令で頼む
@@ -145,6 +148,10 @@ private const val REWIND_MIN_PLAYED_MS = 3_000L
 // 流すはずなのに、オフロードのまま「読込中」がこれ以上続いたら、その曲だけオフロードを切る(作り直して流れ出す)
 private const val OFFLOAD_STALL_MS = 4_000L
 
+// オフロードの有無が変わる曲の境目で、前の音の出口が閉じ終わるのを待つ時間の上限(ミリ秒)。
+// ふつうは「閉じた」の知らせ(onAudioTrackReleased)ですぐ進む。知らせが来なくても、この時間で進む
+private const val TRACK_RELEASE_WAIT_MS = 1_000L
+
 // 再生できない曲が続いたとき、次を試すまでに少し待つ(全部の曲が再生できない場合に、休みなく回り続けないように)
 private const val ERROR_RETRY_DELAY_MS = 300L
 
@@ -176,6 +183,24 @@ class PlaybackService : MediaSessionService() {
     // いま流している1回分の再生(履歴の行と対応)。終わり方が決まったら閉じて null にする
     private var playing: PlaySession? = null
 
+    // シャッフル再生のプレイヤーそのもの。MediaSession には SessionPlayer(下)で包んで渡す。
+    // このクラスの中の処理は、包んだほうではなく、こちらを直接さわる(イヤホンの振り分けを通さないように)
+    private var shufflePlayer: ExoPlayer? = null
+
+    // イヤホンの操作が、どちらの再生に効くか(docs/再生仕様.txt 第10節)。
+    // 「直近に再生状態が切り替わった(人が切り替えた)ほう」。SHUFFLE = シャッフル再生、OTHER = その他の再生(検索からの再生)
+    private enum class Touch { SHUFFLE, OTHER }
+    private var lastTouched = Touch.SHUFFLE
+    // true の間は、再生状態が切り替わっても「触った」に数えない(片方が始まったら、もう片方を止める、などの自動の切り替え)
+    private var quiet = false
+    // true = 次の SessionPlayer.play() で、その他の再生を切り替える(onPlaybackResumption が立てる。下の説明)
+    private var toggleSearchOnNextPlay = false
+
+    // オフロードの有無が変わる曲の境目で、音の出口を閉じてから次の曲を始める処理(docs/再生仕様.txt 第9節)
+    private var switchJob: Job? = null
+    // 音の出口が閉じ終わったら完了にする(switchToNext が待つ)
+    private var trackReleased: CompletableDeferred<Unit>? = null
+
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
@@ -183,6 +208,7 @@ class PlaybackService : MediaSessionService() {
         PlayLogRecorder.recoverPendingOnce(this)
         createNotificationChannel(this)   // お知らせの通知(ファイルが見つからない など)を、画面を開く前でも出せるように
         val player = buildPlayer()
+        shufflePlayer = player
         player.addListener(PlayerEvents(player))
         shuffleLevel = AudioLevel(player, isShuffle = true)
         // 検索からの再生のプレイヤー(同じ作り。別の音のセッションになるので、音量補正も別に持つ)
@@ -190,8 +216,9 @@ class PlaybackService : MediaSessionService() {
         sp.addListener(SearchEvents(sp))
         searchPlayer = sp
         searchLevel = AudioLevel(sp, isShuffle = false).also { it.setOffload(true) }
-        // 曲の情報のカードのシークバーが、検索からの再生の位置を読む口(同じプロセス・同じスレッドなので直接読む)
-        SearchPlayback.position = { sp.currentPosition to sp.duration }
+        // 曲の情報のカードのシークバーが、位置を読む口(同じプロセス・同じスレッドなので直接読む。PlayerConnection.kt)
+        PlayerPositions.search = { positionOf(sp) }
+        PlayerPositions.shuffle = { positionOf(player) }
         // デバッグ表示用(OffloadStatus.kt): CPU を休ませているか
         player.addAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
             override fun onSleepingForOffloadChanged(sleepingForOffload: Boolean) {
@@ -213,6 +240,7 @@ class PlaybackService : MediaSessionService() {
                 audioTrackConfig: AudioSink.AudioTrackConfig
             ) {
                 PlaybackDebugLog.add("音の出口を捨てた: ${trackText(audioTrackConfig)} / ${where(eventTime)}")
+                trackReleased?.complete(Unit)   // 閉じ終わるのを待っていたら、進んでよい(switchToNext)
             }
             override fun onAudioInputFormatChanged(
                 eventTime: AnalyticsListener.EventTime,
@@ -288,7 +316,8 @@ class PlaybackService : MediaSessionService() {
         // [無音の記録を保存]を押したときの、そのときの様子
         PlaybackDebugLog.snapshotProvider = { snapshot(player) }
         shuffleLevel?.setOffload(true)   // 基本はオフロードを頼む
-        session = MediaSession.Builder(this, player)
+        // MediaSession には包んだプレイヤーを渡す(イヤホンの操作の振り分け。SessionPlayer)
+        session = MediaSession.Builder(this, SessionPlayer(player))
             .setCallback(SessionCallback())
             .build()
     }
@@ -324,7 +353,7 @@ class PlaybackService : MediaSessionService() {
 
     // アプリを履歴から消したら、再生を止めてサービスも終わる(開発者の決定 Q4)
     override fun onTaskRemoved(rootIntent: Intent?) {
-        session?.let { stopAll(it.player) }
+        shufflePlayer?.let { stopAll(it) }
         stopSearch()
         stopSelf()
     }
@@ -340,7 +369,8 @@ class PlaybackService : MediaSessionService() {
         searchPlayer?.release()
         searchPlayer = null
         SearchPlayback.now.value = SearchNow(null, false)
-        SearchPlayback.position = null
+        PlayerPositions.search = null
+        PlayerPositions.shuffle = null
         OffloadStatus.reset()
         session?.run {
             player.release()
@@ -373,6 +403,10 @@ class PlaybackService : MediaSessionService() {
 
     // ---------- 曲の情報のカードからの操作(InfoCard.kt。docs/再生仕様.txt 第5節) ----------
 
+    // プレイヤーのいまの曲・位置・長さ(カードのシークバー用)
+    private fun positionOf(p: Player) =
+        PlayerPosition(p.currentMediaItem?.mediaId?.toLongOrNull(), p.currentPosition, p.duration)
+
     // シークバーで動かした位置へ。search = 検索からの再生のプレイヤーか
     private fun cardSeek(shuffle: Player, search: Boolean, positionMs: Long) {
         val p: Player = if (search) searchPlayer ?: return else shuffle
@@ -400,9 +434,10 @@ class PlaybackService : MediaSessionService() {
 
     // スキップ。シャッフル再生: 次の曲へ(ふつうのスキップと同じ。飛ばす前の位置が c)。
     // 検索からの再生: スキップとして閉じてやめ、検索の曲のために一時停止していたシャッフル再生を再開する
-    private fun cardSkip(shuffle: Player, search: Boolean) {
+    private fun cardSkip(shuffle: ExoPlayer, search: Boolean) {
         if (!search) {
-            if (shuffle.mediaItemCount > 0) shuffle.seekToNextMediaItem()
+            lastTouched = Touch.SHUFFLE
+            if (shuffle.mediaItemCount > 0) skipShuffle(shuffle)
             return
         }
         val sp = searchPlayer ?: return
@@ -433,6 +468,7 @@ class PlaybackService : MediaSessionService() {
         val next = shuffle.currentMediaItemIndex + 1
         if (next < shuffle.mediaItemCount) shuffle.removeMediaItems(next, shuffle.mediaItemCount)
         shuffle.addMediaItem(item)
+        updatePauseAtEnd()   // アンコールの曲とオフロードの有無が違えば、境目で止まるようにする
         trimMemory()   // 捨てた次の曲を、メモリからも捨てる
         return true
     }
@@ -478,7 +514,7 @@ class PlaybackService : MediaSessionService() {
     // メモリに読み込んだ曲のうち、両方のプレイヤーのプレイリストに無いものを捨てる
     private fun trimMemory() {
         val keep = HashSet<String>()
-        val players = listOfNotNull(session?.player, searchPlayer)
+        val players = listOfNotNull(shufflePlayer, searchPlayer)
         for (p in players) {
             for (j in 0 until p.mediaItemCount) {
                 p.getMediaItemAt(j).localConfiguration?.uri?.toString()?.let { keep += it }
@@ -505,10 +541,12 @@ class PlaybackService : MediaSessionService() {
     private inner class SearchEvents(private val sp: ExoPlayer) : Player.Listener {
         // 再生が始まった(再開も)→ シャッフル再生を一時停止する(干渉その1)
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // 人が切り替えた(再生・一時停止)なら、イヤホンの操作は、こちら(その他の再生)に効くようになる
+            if (!quiet && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) lastTouched = Touch.OTHER
             if (!playWhenReady) return
-            val shuffle = session?.player ?: return
+            val shuffle = shufflePlayer ?: return
             if (shuffle.playWhenReady) {
-                shuffle.pause()
+                quietly { shuffle.pause() }
                 resumeShuffleAfterSearch = true   // 終わったら再開する(下の STATE_ENDED)
             }
         }
@@ -525,7 +563,7 @@ class PlaybackService : MediaSessionService() {
                 stopSearch()
                 if (resumeShuffleAfterSearch) {
                     resumeShuffleAfterSearch = false
-                    session?.player?.let { if (it.mediaItemCount > 0) it.play() }
+                    shufflePlayer?.let { if (it.mediaItemCount > 0) it.play() }
                 }
             }
         }
@@ -619,7 +657,16 @@ class PlaybackService : MediaSessionService() {
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
                 .setAudioOffloadPreferences(prefs)
                 .build()
-            if (isShuffle) OffloadStatus.setRequested(on)
+            if (isShuffle) {
+                OffloadStatus.setRequested(on)
+                updatePauseAtEnd()   // いまのやり方が変わったので、次の曲の境目で止まるかを決め直す
+            }
+        }
+
+        // この曲をオフロードで流したいか(apply と同じ決め方): 下げる(またはそのまま)の曲で、mp3 でない
+        fun wantsOffload(item: MediaItem): Boolean {
+            val gainDb = item.mediaMetadata.extras?.getDouble(EXTRA_GAIN_DB, 0.0) ?: 0.0
+            return gainDb <= 0.0 && !isMp3(item)
         }
 
         // 曲のファイルが mp3 か(ファイル名の拡張子で見る。NextSongPicker の itemOf は file:// で入れている)
@@ -673,6 +720,7 @@ class PlaybackService : MediaSessionService() {
 
     // 再生をやめて、曲も空にする(=停止の状態。通知も消える)
     private fun stopAll(player: Player) {
+        switchJob?.cancel()                       // 曲の境目の切り替えを待っていたら、やめる
         endSession(PlayResult.LOST, null, null)   // 途中で止めた = 行方不明
         shuffleSession = null                     // 抽選のしかたも捨てる(次の再生開始で決め直す)
         player.stop()
@@ -688,7 +736,79 @@ class PlaybackService : MediaSessionService() {
         val current = player.currentMediaItem?.mediaId?.toLongOrNull()
         appendJob = scope.launch {
             val item = pickNext(current) ?: return@launch
-            if (player.mediaItemCount > 0) player.addMediaItem(item)
+            if (player.mediaItemCount > 0) {
+                player.addMediaItem(item)
+                updatePauseAtEnd()   // 次の曲とオフロードの有無が違えば、いまの曲の終わりで止まるようにする
+            }
+        }
+    }
+
+    // ---------- オフロードの有無が変わる曲の境目(docs/再生仕様.txt 第9節「曲の頭が二重になる件」) ----------
+    // 次の曲とオフロードの有無が違うときは、つなぎ目なしで次の曲へ進まない(進んでから切り替えると、音の出口が
+    // 作り直されて、曲の頭が二重に聞こえることがあった)。代わりに:
+    //   いまの曲の終わりで止まる(pauseAtEndOfMediaItems)→ 音の出口を閉じる(stop)→ 閉じ終わるのを待つ
+    //   → 次の曲のやり方(オフロードの有無)にする → 次の曲を頭から始める
+    // 境目に、ごく短い無音が入る(上げる曲・mp3 の前後だけ)。
+
+    // 次の曲がいまの曲とオフロードの有無が違うなら、いまの曲の終わりで止まるようにする(違わなければ、つなぎ目なしで進む)
+    private fun updatePauseAtEnd() {
+        val player = shufflePlayer ?: return
+        val level = shuffleLevel ?: return
+        val i = player.currentMediaItemIndex
+        val next = if (i + 1 < player.mediaItemCount) player.getMediaItemAt(i + 1) else null
+        player.pauseAtEndOfMediaItems = next != null && level.offloadOn != level.wantsOffload(next)
+    }
+
+    // 曲の終わりで止まった(オフロードの有無が変わる境目)→ 完走として閉じて、次の曲へ
+    private fun switchAtEnd(player: ExoPlayer) {
+        val next = player.currentMediaItemIndex + 1
+        if (next >= player.mediaItemCount) return
+        endSession(PlayResult.COMPLETE, null, player.duration)
+        switchToNext(player, next, resume = true)   // 流していた途中で止まったので、次の曲は流す
+    }
+
+    // 音の出口を閉じて、閉じ終わってから、次の曲(next 番目)を、その曲のやり方で頭から始める。
+    // いまの曲の再生は、呼ぶ側が先に閉じておくこと(完走・スキップ)。
+    // resume = 次の曲を流すか(false なら、一時停止のまま次の曲の頭で待つ。一時停止中のスキップ)
+    private fun switchToNext(player: ExoPlayer, next: Int, resume: Boolean) {
+        switchJob?.cancel()
+        switchJob = scope.launch {
+            PlaybackDebugLog.add("オフロードの有無が変わるので、音の出口を閉じてから次の曲を始める")
+            val released = CompletableDeferred<Unit>()
+            trackReleased = released
+            player.stop()   // 音の出口を閉じる(閉じ終わると onAudioTrackReleased → released が完了する)
+            withTimeoutOrNull(TRACK_RELEASE_WAIT_MS) { released.await() }
+            trackReleased = null
+            if (player.mediaItemCount <= next) return@launch   // 待っている間に再生破棄された
+            shuffleLevel?.apply(player.getMediaItemAt(next))   // 次の曲のやり方(オフロードの有無・音量)にする
+            // 次の曲の頭へ(→ onPositionDiscontinuity。いまの曲は閉じてあるので、新しい再生が始まるだけ)
+            player.seekTo(next, 0L)
+            player.prepare()
+            if (resume) quietly { player.play() }
+        }
+    }
+
+    // シャッフル再生のスキップ(画面下のボタン・通知・イヤホン・曲の情報のカード)。
+    // 次の曲とオフロードの有無が違えば、音の出口を閉じてから次の曲へ。同じなら、ふつうに次の曲へ
+    private fun skipShuffle(player: ExoPlayer) {
+        val next = player.currentMediaItemIndex + 1
+        if (next >= player.mediaItemCount) return   // 次の曲がまだ無い(選んでいる途中)
+        if (player.pauseAtEndOfMediaItems) {
+            endSession(PlayResult.SKIP, player.currentPosition, player.duration)   // 飛ばす前の位置が c
+            switchToNext(player, next, resume = player.playWhenReady)   // 一時停止中なら、一時停止のまま
+        } else {
+            player.seekToNextMediaItem()   // → onPositionDiscontinuity でスキップとして閉じる
+        }
+    }
+
+    // 自動の切り替え(片方が始まったらもう片方を止める など)を、「人が触った」に数えないで行う
+    private inline fun quietly(block: () -> Unit) {
+        val before = quiet
+        quiet = true
+        try {
+            block()
+        } finally {
+            quiet = before
         }
     }
 
@@ -836,13 +956,20 @@ class PlaybackService : MediaSessionService() {
     }
 
     // ---------- 再生の出来事への反応 ----------
-    private inner class PlayerEvents(private val player: Player) : Player.Listener {
+    private inner class PlayerEvents(private val player: ExoPlayer) : Player.Listener {
 
         // シャッフル再生が始まった(再開も)→ 検索からの再生を一時停止する(干渉その2)
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // 曲の終わりで止まった = オフロードの有無が変わる境目(pauseAtEndOfMediaItems)。音の出口を閉じてから次へ
+            if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                if (!playWhenReady) switchAtEnd(player)
+                return
+            }
+            // 人が切り替えた(再生・一時停止)なら、イヤホンの操作は、こちら(シャッフル再生)に効くようになる
+            if (!quiet && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) lastTouched = Touch.SHUFFLE
             if (!playWhenReady) return
             resumeShuffleAfterSearch = false   // 自分で始めた(再開した)ので、検索の曲が終わっても何もしない
-            searchPlayer?.let { if (it.playWhenReady) it.pause() }
+            searchPlayer?.let { if (it.playWhenReady) quietly { it.pause() } }
         }
 
         // 曲が変わった(次の曲に進んだ・最初の曲が入った)
@@ -863,6 +990,7 @@ class PlaybackService : MediaSessionService() {
             }
             dropPlayed(player)
             ensureNextQueued(player)
+            updatePauseAtEnd()   // 次の曲がもう入っていたら、境目で止まるかを決め直す
         }
 
         // 再生位置が飛んだ(次の曲へ進んだ・飛ばした・シークした)
@@ -918,6 +1046,98 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    // ---------- イヤホンなどからの操作の振り分け(docs/再生仕様.txt 第10節) ----------
+    // 開発者の決定(2026-12-14):
+    //   ・「シャッフル再生」と「その他の再生(検索からの再生)」の最大2つを持ち、
+    //     イヤホンの「再生/一時停止」は、直近に再生状態が切り替わった(人が切り替えた)ほうに効く。
+    //     その他の再生が無くなったら、シャッフル再生だけ(1択)。シャッフル再生が無く、その他の再生だけなら、そちら。
+    //   ・イヤホンの「スキップ」は、直近がその他の再生なら、その他の再生をやめて、シャッフル再生を再生する
+    //     (シャッフル再生が直近になる)。直近がシャッフル再生なら、シャッフル再生のスキップ。
+    //   ・画面下のボタン・通知(ロック画面も)は、今までどおりシャッフル再生だけを動かす。
+    //     画面下のスキップを押したら、シャッフル再生が直近になる。
+    //   ・何の再生も無いときにイヤホンの「再生/一時停止」→ シャッフル再生を新しく始める(onPlaybackResumption)。
+    // 「イヤホンなど」= このアプリの画面でも通知でもない、外からの操作(Bluetooth・有線イヤホンのボタン・腕時計など)。
+
+    // その頼みが、外(イヤホンなど)からか。このアプリの画面・通知(ロック画面も)からなら false
+    @OptIn(UnstableApi::class)
+    private fun fromOutside(): Boolean {
+        val s = session ?: return false
+        val who = s.controllerForCurrentRequest ?: return false   // このクラスの中から呼んだ
+        if (s.isMediaNotificationController(who)) return false    // 通知・ロック画面
+        return who.packageName != packageName                     // このアプリの画面なら false
+    }
+
+    // いま、イヤホンの操作を「その他の再生」に向けるか
+    private fun searchIsTarget(): Boolean {
+        val sp = searchPlayer ?: return false
+        if (sp.mediaItemCount == 0) return false                        // その他の再生が無い → シャッフル再生
+        val shuffleEmpty = (shufflePlayer?.mediaItemCount ?: 0) == 0
+        return lastTouched == Touch.OTHER || shuffleEmpty
+    }
+
+    // その他の再生の 再生/一時停止 を切り替える(人が切り替えたことになるので、直近はその他の再生のまま)
+    private fun toggleSearch() {
+        val sp = searchPlayer ?: return
+        if (sp.playWhenReady) sp.pause() else sp.play()
+    }
+
+    // イヤホンのスキップで、その他の再生をやめて、シャッフル再生を再生する
+    private fun skipSearchToShuffle() {
+        val sp = searchPlayer ?: return
+        closeSearchSession(PlayResult.SKIP, sp.currentPosition, sp.duration)
+        stopSearch()
+        resumeShuffleAfterSearch = false
+        lastTouched = Touch.SHUFFLE
+        shufflePlayer?.let { if (it.mediaItemCount > 0) it.play() }
+    }
+
+    // MediaSession に渡す、包んだシャッフル再生のプレイヤー。外からの 再生/一時停止/スキップ を振り分ける。
+    // それ以外の操作は、そのまま中のプレイヤー(exo)に渡す
+    @OptIn(UnstableApi::class)
+    private inner class SessionPlayer(private val exo: ExoPlayer) : ForwardingPlayer(exo) {
+        override fun play() {
+            // シャッフル再生に曲が無いときのイヤホンの「再生」: onPlaybackResumption が「曲は返さない」と答えたあと、
+            // Media3 は必ずこの play() を呼ぶ。ここで1回だけ、その他の再生を切り替える(二重に切り替えないように、ここだけで行う)
+            if (toggleSearchOnNextPlay) {
+                toggleSearchOnNextPlay = false
+                toggleSearch()
+                return
+            }
+            if (fromOutside() && searchIsTarget()) {
+                toggleSearch()
+                return
+            }
+            if (exo.mediaItemCount == 0) return   // 曲が無いのに「再生」だけしても意味が無い(何もしない)
+            super.play()
+        }
+
+        override fun pause() {
+            if (fromOutside() && searchIsTarget()) {
+                toggleSearch()
+                return
+            }
+            super.pause()
+        }
+
+        // 曲が無いときに準備しても意味が無い(空のまま「終わり」になるだけ)ので、何もしない
+        override fun prepare() {
+            if (exo.mediaItemCount == 0) return
+            super.prepare()
+        }
+
+        override fun seekToNext() = skip()
+        override fun seekToNextMediaItem() = skip()
+
+        private fun skip() {
+            if (fromOutside() && searchIsTarget()) {
+                skipSearchToShuffle()
+                return
+            }
+            lastTouched = Touch.SHUFFLE   // シャッフル再生のスキップを触った
+            skipShuffle(exo)
+        }
+    }
+
     // ---------- 窓口(MediaSession)への頼みごとへの反応 ----------
     private inner class SessionCallback : MediaSession.Callback {
 
@@ -946,6 +1166,39 @@ class PlaybackService : MediaSessionService() {
             return MediaSession.ConnectionResult.accept(sessionCommands, playerCommands)
         }
 
+        // 曲が無いときに「再生」を頼まれた(イヤホンの再生/一時停止 など)。
+        // ・その他の再生(検索からの再生)があれば、そちらを切り替える(ここでは曲を返さない。
+        //   切り替えは、このあと Media3 が必ず呼ぶ SessionPlayer.play() で行う。toggleSearchOnNextPlay)
+        // ・何の再生も無ければ、シャッフル再生を新しく始める(再生開始と同じ。A・B を読み直して抽選のしかたを決める)
+        // isForPlayback = false(再生はせず、通知に出す曲だけ知りたい)には答えない
+        @OptIn(UnstableApi::class)
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            isForPlayback: Boolean
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+            val sp = searchPlayer
+            if (!isForPlayback || (sp != null && sp.mediaItemCount > 0)) {
+                if (isForPlayback) toggleSearchOnNextPlay = true
+                result.setException(UnsupportedOperationException("曲は返さない"))
+                return result
+            }
+            scope.launch {
+                appendJob?.cancel()
+                shuffleSession = withContext(Dispatchers.IO) { NextSongPicker.begin(this@PlaybackService) }
+                val item = pickNext(null)
+                if (item == null) {
+                    shuffleSession = null
+                    result.setException(UnsupportedOperationException("流せる曲が無い"))
+                } else {
+                    lastTouched = Touch.SHUFFLE
+                    result.set(MediaSession.MediaItemsWithStartPosition(listOf(item), 0, 0L))
+                }
+            }
+            return result
+        }
+
         // 独自の命令を受けたとき
         override fun onCustomCommand(
             session: MediaSession,
@@ -960,7 +1213,12 @@ class PlaybackService : MediaSessionService() {
                     val songId = args.getLong(PLAYBACK_ARG_SONG_ID, 0L)
                     val result = SettableFuture.create<SessionResult>()
                     scope.launch {
-                        val started = if (isSearch) playSearch(songId) else startNew(session.player, fresh = true)
+                        val sh = shufflePlayer
+                        val started = when {
+                            isSearch -> playSearch(songId)
+                            sh != null -> startNew(sh, fresh = true)
+                            else -> false
+                        }
                         val extras = Bundle().apply { putBoolean(PLAYBACK_RESULT_STARTED, started) }
                         result.set(SessionResult(SessionResult.RESULT_SUCCESS, extras))
                     }
@@ -977,10 +1235,13 @@ class PlaybackService : MediaSessionService() {
                 }
                 PLAYBACK_CMD_CARD_SEEK, PLAYBACK_CMD_CARD_RESTART, PLAYBACK_CMD_CARD_SKIP -> {
                     val search = args.getInt(PLAYBACK_ARG_TARGET, CARD_TARGET_SHUFFLE) == CARD_TARGET_SEARCH
-                    when (customCommand.customAction) {
-                        PLAYBACK_CMD_CARD_SEEK -> cardSeek(session.player, search, args.getLong(PLAYBACK_ARG_POSITION_MS, 0L))
-                        PLAYBACK_CMD_CARD_RESTART -> cardRestart(session.player, search)
-                        else -> cardSkip(session.player, search)
+                    val sh = shufflePlayer
+                    if (sh != null) {
+                        when (customCommand.customAction) {
+                            PLAYBACK_CMD_CARD_SEEK -> cardSeek(sh, search, args.getLong(PLAYBACK_ARG_POSITION_MS, 0L))
+                            PLAYBACK_CMD_CARD_RESTART -> cardRestart(sh, search)
+                            else -> cardSkip(sh, search)
+                        }
                     }
                     val done = SettableFuture.create<SessionResult>()
                     done.set(SessionResult(SessionResult.RESULT_SUCCESS))
@@ -989,7 +1250,8 @@ class PlaybackService : MediaSessionService() {
                 PLAYBACK_CMD_ENCORE -> {
                     val result = SettableFuture.create<SessionResult>()
                     scope.launch {
-                        val ok = encore(session.player, args.getLong(PLAYBACK_ARG_SONG_ID, 0L))
+                        val sh = shufflePlayer
+                        val ok = sh != null && encore(sh, args.getLong(PLAYBACK_ARG_SONG_ID, 0L))
                         val extras = Bundle().apply { putBoolean(PLAYBACK_RESULT_STARTED, ok) }
                         result.set(SessionResult(SessionResult.RESULT_SUCCESS, extras))
                     }

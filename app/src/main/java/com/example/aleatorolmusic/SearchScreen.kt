@@ -405,9 +405,12 @@ fun SearchScreen(
             open = infoSongId != null,
             topBar = contentPadding.calculateTopPadding(),
             bottomBar = bottomBar,
+            cardBottom = contentPadding.calculateBottomPadding(),   // 真ん中の再生ボタンより上でカードを終える
             songId = infoSongId,
+            forShuffle = false,   // 検索モードのカード: 検索からの再生で流れていれば、そちらのシークバー
             player = player,
             backEnabled = active,
+            onEdit = { editingId = it },   // 修正画面を開く(閉じると、カードに戻る)
             onClose = { infoSongId = null }
         )
     }

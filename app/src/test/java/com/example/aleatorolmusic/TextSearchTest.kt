@@ -43,11 +43,52 @@ class TextSearchTest {
     }
 
     @Test
-    fun 大文字小文字と全角半角を区別しない_光らせる場所は元の文字() {
+    fun 大文字小文字と全角半角を区別しない_光らせる場所は元の文字の最初の当たりだけ() {
         val src = Src(listOf(song(1, "ＡＢＣ abc")))
         val hit = textSearch(src, "abc").single()
-        // 全角の「ＡＢＣ」(0〜2文字目)と、半角の「abc」(4〜6文字目)の両方
-        assertEquals(listOf(0..2, 4..6), hit.title.marks)
+        // 全角の「ＡＢＣ」(0〜2文字目)だけ。半角の「abc」(4〜6文字目)も当たっているが、光らせるのは最初だけ
+        assertEquals(listOf(0..2), hit.title.marks)
+    }
+
+    @Test
+    fun 光らせるのは最初の当たりだけ_繰り返しの名前() {
+        val src = Src(listOf(song(1, "a", disp = "mori9393939393")))
+        val hit = textSearch(src, "9393").single()
+        assertEquals(listOf(4..7), hit.displayAuthor.marks)
+    }
+
+    @Test
+    fun どの項目も前方一致が部分一致より先() {
+        // 曲名: 前方一致(2)が部分一致(1)より先
+        val titles = Src(listOf(song(1, "xfoo"), song(2, "foox")))
+        assertEquals(listOf(2L, 1L), ids(titles, "foo"))
+        // 表示作者: 前方一致(4)が部分一致(3)より先
+        val disps = Src(listOf(song(3, "a", disp = "xfoo"), song(4, "b", disp = "foox")))
+        assertEquals(listOf(4L, 3L), ids(disps, "foo"))
+        // 作者: 前方一致(6)が部分一致(5)より先(部分一致した作者の人数より前に比べる)
+        val authors = Src(
+            s = listOf(song(5, "a"), song(6, "b")),
+            cr = listOf(BagCredit(5, 100, "作曲"), BagCredit(5, 101, "歌唱"), BagCredit(6, 102, "作曲")),
+            an = listOf(BagIdText(100, "xfoo"), BagIdText(101, "yfoo"), BagIdText(102, "foox"))
+        )
+        assertEquals(listOf(6L, 5L), ids(authors, "foo"))
+        // 前方一致の判定は、前の空白を除いて見る
+        val spaced = Src(listOf(song(7, "xfoo"), song(8, "  foox")))
+        assertEquals(listOf(8L, 7L), ids(spaced, "foo"))
+    }
+
+    @Test
+    fun 表示作者に当たったら作者の行は出さない() {
+        val src = Src(
+            s = listOf(song(1, "a", disp = "みかんP"), song(2, "b", disp = "別の人")),
+            cr = listOf(BagCredit(1, 100, "作曲"), BagCredit(2, 100, "作曲")),
+            an = listOf(BagIdText(100, "みかんP"))
+        )
+        val hits = textSearch(src, "みかん")
+        // 曲1: 表示作者に当たった → 作者の行は空(並べ順では作者にも当たった扱い)
+        assertTrue(hits.first { it.songId == 1L }.authors.isEmpty())
+        // 曲2: 表示作者に当たっていない → 作者の行を出す
+        assertEquals("みかんP", hits.first { it.songId == 2L }.authors.single().text)
     }
 
     @Test

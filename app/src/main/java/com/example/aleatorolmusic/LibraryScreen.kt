@@ -130,6 +130,44 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
 
     // ---------- 保存 ----------
 
+    /** 正規表現が時間内に終わらなかったときの文 */
+    fun slowRegexText(): String =
+        "正規表現に時間がかかりすぎます(全部の曲で試して、合計${regexLimitText(BagRegexLimit.SAVE_MS)}を超えました)。" +
+            "書き方を変えてください(例: (a+)+ のような、繰り返しの中の繰り返しを避ける)。"
+
+    /**
+     * [評価して保存]のときの検査。正当なら true(青)。結果の文(resultText)も書く。
+     * 構文・型の検査に加えて、正規表現があれば、全部の曲で試して時間内(BagRegexLimit.SAVE_MS)に終わるかを見る
+     * (BagEvaluator.checkRegexTime。docs/検索言語仕様.txt 第5.3節。開発者の決定 2026-12-14)
+     */
+    suspend fun checkForBlue(exprNow: String): Boolean {
+        val r = bagCheck(exprNow)
+        val e = r.error
+        val plan = r.plan
+        if (e != null || plan == null) {
+            resultText = if (e != null) "[エラー ${e.code}] ${e.display()}" else "検査に失敗しました。"
+            resultIsError = true
+            return false
+        }
+        val slow = withContext(Dispatchers.IO) {
+            try {
+                BagEvaluator(RoomBagSource(db.bagDao()), regexLimitMs = BagRegexLimit.SAVE_MS).checkRegexTime(plan)
+                null
+            } catch (t: BagRegexTimeoutException) {
+                t
+            }
+        }
+        if (slow != null) {
+            resultText = slowRegexText() + "赤いバッグとして保存しました。"
+            resultIsError = true
+            return false
+        }
+        resultText = "正当です。青いバッグとして保存しました。"
+        resultIsError = false
+        return true
+    }
+
+
     /**
      * いまの名前と式を保存する。
      * @param checkFirst true = [評価して保存](検査して、正当なら青)/ false = [とりあえず保存]
@@ -210,43 +248,6 @@ fun LibraryScreen(contentPadding: PaddingValues = PaddingValues(0.dp), active: B
     }
 
     // ---------- 評価・削除・複製 ----------
-
-    /**
-     * [評価して保存]のときの検査。正当なら true(青)。結果の文(resultText)も書く。
-     * 構文・型の検査に加えて、正規表現があれば、全部の曲で試して時間内(BagRegexLimit.SAVE_MS)に終わるかを見る
-     * (BagEvaluator.checkRegexTime。docs/検索言語仕様.txt 第5.3節。開発者の決定 2026-12-14)
-     */
-    suspend fun checkForBlue(exprNow: String): Boolean {
-        val r = bagCheck(exprNow)
-        val e = r.error
-        val plan = r.plan
-        if (e != null || plan == null) {
-            resultText = if (e != null) "[エラー ${e.code}] ${e.display()}" else "検査に失敗しました。"
-            resultIsError = true
-            return false
-        }
-        val slow = withContext(Dispatchers.IO) {
-            try {
-                BagEvaluator(RoomBagSource(db.bagDao()), regexLimitMs = BagRegexLimit.SAVE_MS).checkRegexTime(plan)
-                null
-            } catch (t: BagRegexTimeoutException) {
-                t
-            }
-        }
-        if (slow != null) {
-            resultText = slowRegexText() + "赤いバッグとして保存しました。"
-            resultIsError = true
-            return false
-        }
-        resultText = "正当です。青いバッグとして保存しました。"
-        resultIsError = false
-        return true
-    }
-
-    /** 正規表現が時間内に終わらなかったときの文 */
-    fun slowRegexText(): String =
-        "正規表現に時間がかかりすぎます(全部の曲で試して、合計${regexLimitText(BagRegexLimit.SAVE_MS)}を超えました)。" +
-            "書き方を変えてください(例: (a+)+ のような、繰り返しの中の繰り返しを避ける)。"
 
     /** [評価]: 検査して、正当なら評価して曲数と時間を出す。保存はしない */
     fun runEvaluate() {

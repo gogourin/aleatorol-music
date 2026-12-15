@@ -169,6 +169,39 @@ class TextSearchTest {
     }
 
     @Test
+    fun 空欄の検索_クオート2つで空欄の名前だけが当たる() {
+        val src = Src(
+            s = listOf(
+                song(1, "", disp = "x"),          // 無題
+                song(2, "a", disp = ""),          // 表示作者が空欄
+                song(3, "b", disp = "y"),         // 空欄名義の作者
+                song(4, "c", disp = "z"),         // 空欄の名前のコンテンツ(の子)
+                song(5, "\"\"", disp = "w"),      // 曲名が本当に "" という文字(空欄ではないので当たらない)
+                song(6, "d", disp = "v")          // 何も空欄でない
+            ),
+            cr = listOf(BagCredit(3, 100, "作曲"), BagCredit(6, 101, "作曲")),
+            an = listOf(BagIdText(100, ""), BagIdText(100, "別名義"), BagIdText(101, "e")),
+            sc = listOf(BagSongContent(4, 21, "関連")),
+            ct = listOf(BagIdParent(20, null), BagIdParent(21, 20)),
+            cn = listOf(BagIdText(20, " "), BagIdText(21, "子"))   // 親の名前が空白だけ → 空欄
+        )
+        // 曲名(3.1) → 表示作者(3.7) → 作者(3.8) → コンテンツ(3.9) の順
+        assertEquals(listOf(1L, 2L, 3L, 4L), ids(src, "\"\""))
+        assertEquals(listOf(1L, 2L, 3L, 4L), ids(src, "''"))
+        assertEquals(listOf(1L, 2L, 3L, 4L), ids(src, " ＂＂ "))         // 全角・前後の空白
+        assertEquals(listOf(1L, 2L, 3L, 4L), ids(src, "\u201C\u201D"))  // 日本語入力の “”
+        // 当たった印(BLANK_HIT)が付く。作者は空欄の名義だけ
+        val hits = textSearch(src, "''").associateBy { it.songId }
+        assertEquals(BLANK_HIT, hits.getValue(1).title.marks)
+        assertEquals(BLANK_HIT, hits.getValue(2).displayAuthor.marks)
+        assertEquals(listOf(""), hits.getValue(3).authors.map { it.text })
+        assertEquals(listOf(" "), hits.getValue(4).contents.map { it.text })
+        // クオート1つは、ふつうの部分一致(曲5 の「""」に当たる)。3つも、ふつうの検索(どれにも当たらない)
+        assertEquals(listOf(5L), ids(src, "\""))
+        assertTrue(ids(src, "\"\"\"").isEmpty())
+    }
+
+    @Test
     fun 再生バッグ語の曲の並べ順() {
         val songs = listOf(song(1, "b", t = null, play = 5), song(2, "a", t = 50, play = 1), song(3, "c", t = 200, play = 5))
         val r = Random(1)

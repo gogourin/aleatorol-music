@@ -108,6 +108,9 @@ const val PLAYBACK_RESULT_STARTED = "started"
 // 結果は PLAYBACK_RESULT_STARTED(false = 曲が無い・ファイルの場所が分からない)
 const val PLAYBACK_CMD_PLAY_SONG = "com.example.aleatorolmusic.PLAY_SONG"
 const val PLAYBACK_ARG_SONG_ID = "songId"
+// 上の命令に付ける「記録しない」印(true = 楽曲情報修正画面からの試し聴き。再生履歴・アツさ・再生回数に何も残さない。
+// 「アツさは動かさない」は仮決定 2026-12-15。docs/再生仕様.txt 第11節)
+const val PLAYBACK_ARG_NO_RECORD = "noRecord"
 
 // 独自の命令「検索からの再生を一時停止 / 再開」
 const val PLAYBACK_CMD_SEARCH_PAUSE = "com.example.aleatorolmusic.SEARCH_PAUSE"
@@ -176,6 +179,9 @@ class PlaybackService : MediaSessionService() {
     // 検索からの再生のプレイヤー(シャッフル再生とは別。MediaSession にはつながない)と、その再生履歴
     private var searchPlayer: ExoPlayer? = null
     private var searchPlaying: PlaySession? = null
+    // その他の再生で、いま流している曲を記録するか(false = 楽曲情報修正画面からの試し聴き。
+    // 再生履歴の行を作らないので、アツさも再生回数も変わらない)
+    private var searchRecords = true
     // 検索からの再生が、流れていたシャッフル再生を一時停止したか(検索の曲が最後まで流れたら、シャッフル再生を再開する)。
     // 自分でシャッフル再生を始めた(再開した)ら false に戻す
     private var resumeShuffleAfterSearch = false
@@ -218,6 +224,7 @@ class PlaybackService : MediaSessionService() {
         searchLevel = AudioLevel(sp, isShuffle = false).also { it.setOffload(true) }
         // 曲の情報のカードのシークバーが、位置を読む口(同じプロセス・同じスレッドなので直接読む。PlayerConnection.kt)
         PlayerPositions.search = { positionOf(sp) }
+        PreviewControl.stop = { stopPreview() }   // 楽曲情報修正画面を閉じたときに呼ばれる
         PlayerPositions.shuffle = { positionOf(player) }
         // デバッグ表示用(OffloadStatus.kt): CPU を休ませているか
         player.addAudioOffloadListener(object : ExoPlayer.AudioOffloadListener {
@@ -370,6 +377,7 @@ class PlaybackService : MediaSessionService() {
         searchPlayer = null
         SearchPlayback.now.value = SearchNow(null, false)
         PlayerPositions.search = null
+        PreviewControl.stop = null
         PlayerPositions.shuffle = null
         OffloadStatus.reset()
         session?.run {
@@ -421,7 +429,7 @@ class PlaybackService : MediaSessionService() {
             val id = sp.currentMediaItem?.mediaId?.toLongOrNull() ?: return
             closeSearchSession(PlayResult.LOST, sp.currentPosition, sp.duration)
             sp.seekTo(0L)
-            beginSearchSession(id)
+            if (searchRecords) beginSearchSession(id)   // 試し聴きなら、記録は作らない
             return
         }
         if (shuffle.mediaItemCount == 0) return
@@ -476,8 +484,9 @@ class PlaybackService : MediaSessionService() {
     // ---------- 検索からの再生(シャッフル再生とは別のプレイヤー) ----------
 
     // 検索からの再生で、この1曲を流す。曲が無い・ファイルの場所が分からなければ、何も変えずに false。
-    // 流していた検索の曲があれば、それは行方不明で閉じる(経路 OTHER なのでアツさは変わらない)
-    private suspend fun playSearch(songId: Long): Boolean {
+    // 流していた検索の曲があれば、それは行方不明で閉じる(経路 OTHER なのでアツさは変わらない)。
+    // record = false: 楽曲情報修正画面からの試し聴き。再生履歴の行を作らない(アツさ・再生回数も変わらない)
+    private suspend fun playSearch(songId: Long, record: Boolean = true): Boolean {
         val sp = searchPlayer ?: return false
         val item = withContext(Dispatchers.IO) {
             val found = NextSongPicker.itemForSong(this@PlaybackService, songId)
@@ -485,10 +494,11 @@ class PlaybackService : MediaSessionService() {
             found
         } ?: return false
         closeSearchSession(PlayResult.LOST, sp.currentPosition, sp.duration)
+        searchRecords = record
         sp.setMediaItem(item)
         sp.prepare()
         sp.play()   // → SearchEvents.onPlayWhenReadyChanged が、シャッフル再生を一時停止する
-        beginSearchSession(songId)
+        if (record) beginSearchSession(songId)
         trimMemory()
         return true
     }
@@ -502,6 +512,19 @@ class PlaybackService : MediaSessionService() {
         searchLevel?.release()
         trimMemory()
         publishSearch()
+    }
+
+    // 試し聴き(記録しない再生)をやめる。楽曲情報修正画面を閉じたとき(PreviewControl.stop から)。
+    // 試し聴きのために一時停止していたシャッフル再生があれば、再開する。
+    // その他の再生が、記録する再生(検索からの再生)なら何もしない(試し聴きのあとに検索から流した曲は止めない)
+    private fun stopPreview() {
+        val sp = searchPlayer ?: return
+        if (searchRecords || sp.mediaItemCount == 0) return
+        stopSearch()
+        if (resumeShuffleAfterSearch) {
+            resumeShuffleAfterSearch = false
+            shufflePlayer?.let { if (it.mediaItemCount > 0) it.play() }
+        }
     }
 
     // 検索からの再生の状態を、画面へ知らせる(SearchPlayback。同じプロセスなので直接渡す)
@@ -1211,11 +1234,12 @@ class PlaybackService : MediaSessionService() {
                     // 曲選びは DB を読むので、終わったら結果を返す(それまでは「結果待ち」の入れ物を返しておく)
                     val isSearch = customCommand.customAction == PLAYBACK_CMD_PLAY_SONG
                     val songId = args.getLong(PLAYBACK_ARG_SONG_ID, 0L)
+                    val record = !args.getBoolean(PLAYBACK_ARG_NO_RECORD, false)   // 試し聴きなら記録しない
                     val result = SettableFuture.create<SessionResult>()
                     scope.launch {
                         val sh = shufflePlayer
                         val started = when {
-                            isSearch -> playSearch(songId)
+                            isSearch -> playSearch(songId, record)
                             sh != null -> startNew(sh, fresh = true)
                             else -> false
                         }

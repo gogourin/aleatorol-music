@@ -50,6 +50,15 @@ object PlayerPositions {
     @Volatile var search: (() -> PlayerPosition)? = null
 }
 
+/**
+ * 試し聴き(楽曲情報修正画面からの、記録しない再生)をやめる口。本体(PlaybackService)が動いている間だけ入っている。
+ * 画面を閉じるとき(片付けの途中)に呼ぶので、MediaController を通さず直接呼ぶ(つなぎ終わりと重なって命令が届かないことがないように)。
+ * その他の再生が試し聴きでなければ(検索から流した曲なら)、何もしない
+ */
+object PreviewControl {
+    @Volatile var stop: (() -> Unit)? = null
+}
+
 class PlayerConnection(private val context: Context) {
 
     // ---------- 画面が読む状態 ----------
@@ -191,9 +200,13 @@ class PlayerConnection(private val context: Context) {
 
     // この1曲を流す(本体の playSearch。始まるとシャッフル再生は一時停止される)。
     // 流せなかった(曲が無い・ファイルの場所が分からない)ら onFail を呼ぶ
-    fun playSong(songId: Long, onFail: () -> Unit) {
+    // noRecord = true: 楽曲情報修正画面からの試し聴き(再生履歴・アツさ・再生回数に何も残さない。仮決定 2026-12-15)
+    fun playSong(songId: Long, onFail: () -> Unit, noRecord: Boolean = false) {
         val c = controller ?: return
-        val args = Bundle().apply { putLong(PLAYBACK_ARG_SONG_ID, songId) }
+        val args = Bundle().apply {
+            putLong(PLAYBACK_ARG_SONG_ID, songId)
+            putBoolean(PLAYBACK_ARG_NO_RECORD, noRecord)
+        }
         val result = c.sendCustomCommand(SessionCommand(PLAYBACK_CMD_PLAY_SONG, Bundle.EMPTY), args)
         result.addListener({
             val started = try {

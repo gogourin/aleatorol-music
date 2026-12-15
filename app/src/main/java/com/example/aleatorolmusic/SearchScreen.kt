@@ -526,9 +526,18 @@ private fun marked(m: MarkedText): AnnotatedString = buildAnnotatedString {
     }
 }
 
-/** 空欄なら代わりの文字(光らせない) */
-private fun markedOr(m: MarkedText, blank: String): AnnotatedString =
-    if (m.text.isBlank()) AnnotatedString(blank) else marked(m)
+/**
+ * 空欄なら代わりの文字。空欄の検索("" か '')で当たった名前なら、代わりの文字ごと光らせる
+ * (TextSearch.kt の BLANK_HIT。空欄なので光らせる文字が無いため)
+ */
+private fun markedOr(m: MarkedText, blank: String): AnnotatedString {
+    if (!isBlankName(m.text)) return marked(m)
+    if (m.marks.isEmpty()) return AnnotatedString(blank)
+    return buildAnnotatedString {
+        append(blank)
+        addStyle(SpanStyle(background = AppColors.White, color = AppColors.DarkBlue), 0, blank.length)
+    }
+}
 
 /** 3行目「別名: … / 作者: … / コンテンツ: …」(当たったものだけ。開発者の決定 D5) */
 private fun extraLine(hit: TextHit): AnnotatedString? {
@@ -541,7 +550,7 @@ private fun extraLine(hit: TextHit): AnnotatedString? {
             append("$label: ")
             names.forEachIndexed { j, n ->
                 if (j > 0) append("、")
-                append(marked(n))
+                append(markedOr(n, "(空欄)"))   // 空欄の名前(空欄の検索で当たったもの)は「(空欄)」
             }
         }
     }

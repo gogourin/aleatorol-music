@@ -691,7 +691,6 @@ private fun SongEditBody(
                 .padding(top = contentPadding.calculateTopPadding())
         ) {
             // ---------- 上に固定(スクロールしない) ----------
-            // 試し聴きボタンとバーは、再生機能ができてから足す
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -714,6 +713,9 @@ private fun SongEditBody(
                 // 説明(ヘルプ)。文章は SongEditHelp.kt
                 AppButton("?", { showHelp = true }, compact = true)
             }
+            // 試し聴き(▶ とシークバー)。DBにある曲の修正のときだけ(SongEditPreview.kt)。
+            // 記録しない再生なので、アツさ・再生回数は変わらない(仮決定 2026-12-15)
+            if (register == null) SongPreviewBar(song.id)
 
             // ---------- スクロールする部分 ----------
             Column(

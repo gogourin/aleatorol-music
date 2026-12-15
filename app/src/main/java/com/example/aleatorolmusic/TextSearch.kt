@@ -20,6 +20,15 @@ DB は使わず、再生バッグ語と同じ読み口(BagSource。BagData.kt)�
   ・表示作者に当たった曲は、カードに作者の行を出さない(同じ名前が二重に出るだけなので。並べ順には使う)。
   ・コンテンツは、曲が直接属するコンテンツだけでなく、その親・親の親…(祖先)も見る。
     祖先で当たったら、その世代数を「距離」とする(直接なら 0、親なら 1)。
+
+空欄の検索(開発者の依頼 2026-12-15。docs/検索モード仕様.txt 第3節の 3.0):
+  ・検索欄が "" か '' だけ(前後の空白は無視。全角の ＂＂ ＇＇ と、日本語入力の “” ‘’ も同じ)なら、
+    「名前が空欄のもの」を探す。空の文字で部分一致すると全部に当たってしまうので、部分一致・前方一致はせず、
+    「空欄であること」だけを完全一致として扱う。
+  ・空欄 = isBlankName(NameNormalize.kt。揃えると何も残らない。空白や見えない文字だけのものも空欄)。
+  ・見る名前は普通の検索と同じ: 曲名(無題)・別名・表示作者・作者の名義(空欄名義の作者)・コンテンツの名前(祖先も)。
+    「不明」(ID 0)の作者は、名前が「不明」なので当たらない(空欄ではなく「分からない」という別のもの)。
+  ・当たった名前は、画面で「(無題)」「(作者なし)」「(空欄)」を光らせて出す(BLANK_HIT。中身の無い範囲を1つ入れて印にする)。
 */
 import java.text.Normalizer
 
@@ -56,6 +65,33 @@ internal fun normWithMap(s: String): NormText {
         i += len
     }
     return NormText(sb.toString(), starts.toIntArray(), ends.toIntArray())
+}
+
+/**
+ * 空欄の検索か: 検索欄が "" か '' だけ(前後の空白は無視)。
+ * NFKC で揃えるので全角の ＂＂ ＇＇ も同じ。日本語入力で出やすい “” ‘’ も認める
+ */
+internal fun isBlankQuery(x: String): Boolean {
+    val t = Normalizer.normalize(x.trim(), Normalizer.Form.NFKC)
+    return t == "\"\"" || t == "''" || t == "\u201C\u201D" || t == "\u2018\u2019"
+}
+
+/** 空欄の検索で当たった印(光らせる場所の代わりに、中身の無い範囲を1つ入れる。画面は「(空欄)」などを光らせる) */
+val BLANK_HIT: List<IntRange> = listOf(0 until 0)
+
+/** 1つの名前の当たり方。exact = 完全一致 / prefix = 前方一致 / ranges = 光らせる場所(空欄の検索なら BLANK_HIT) */
+internal class NameHit(val exact: Boolean, val prefix: Boolean, val ranges: List<IntRange>)
+
+/**
+ * 1つの名前 text が検索語に当たるか。当たらなければ null。
+ * blank = 空欄の検索(isBlankQuery)なら、空欄の名前だけが当たる(完全一致として扱う)
+ */
+internal fun hitOf(text: String, q: String, blank: Boolean): NameHit? {
+    if (blank) return if (isBlankName(text)) NameHit(exact = true, prefix = true, ranges = BLANK_HIT) else null
+    val nt = normWithMap(text)
+    val r = matchRanges(nt, q)
+    if (r.isEmpty()) return null
+    return NameHit(isExact(nt, q), isPrefix(nt, q), r)
 }
 
 /** 検索語を揃える(前後の空白も除く)。比べる側も normWithMap で揃える */
@@ -167,6 +203,7 @@ private const val NO_DISTANCE = Int.MAX_VALUE
  * DB を読む(source が DB のとき)ので、裏のスレッドで呼ぶこと。
  */
 fun textSearch(source: BagSource, x: String): List<TextHit> {
+    val blank = isBlankQuery(x)   // "" か '' なら、空欄の名前を探す(上の説明)
     val q = normQuery(x)
     if (q.isEmpty()) return emptyList()
 
@@ -174,19 +211,15 @@ fun textSearch(source: BagSource, x: String): List<TextHit> {
     class NameMatch(val exact: Boolean, val prefix: Boolean, val marked: MarkedText)
     val artistMatches = HashMap<Long, MutableList<NameMatch>>()
     for (n in source.artistNames()) {
-        val nt = normWithMap(n.text)
-        val r = matchRanges(nt, q)
-        if (r.isEmpty()) continue
-        artistMatches.getOrPut(n.id) { mutableListOf() } += NameMatch(isExact(nt, q), isPrefix(nt, q), MarkedText(n.text, r))
+        val h = hitOf(n.text, q, blank) ?: continue
+        artistMatches.getOrPut(n.id) { mutableListOf() } += NameMatch(h.exact, h.prefix, MarkedText(n.text, h.ranges))
     }
 
     // ---- コンテンツ: 名前ごとに当たりを調べ、コンテンツごとにまとめる ----
     val contentMatches = HashMap<Long, MutableList<NameMatch>>()
     for (n in source.contentNames()) {
-        val nt = normWithMap(n.text)
-        val r = matchRanges(nt, q)
-        if (r.isEmpty()) continue
-        contentMatches.getOrPut(n.id) { mutableListOf() } += NameMatch(isExact(nt, q), isPrefix(nt, q), MarkedText(n.text, r))
+        val h = hitOf(n.text, q, blank) ?: continue
+        contentMatches.getOrPut(n.id) { mutableListOf() } += NameMatch(h.exact, h.prefix, MarkedText(n.text, h.ranges))
     }
     val parentOf = HashMap<Long, Long?>()
     for (c in source.contents()) parentOf[c.id] = c.parentId
@@ -213,29 +246,27 @@ fun textSearch(source: BagSource, x: String): List<TextHit> {
     val hits = ArrayList<TextHit>()
     for (song in source.songs()) {
         // 曲名
-        val tn = normWithMap(song.title)
-        val titleRanges = matchRanges(tn, q)
-        val titleExact = isExact(tn, q)
-        val titlePrefix = isPrefix(tn, q)
+        val th = hitOf(song.title, q, blank)
+        val titleRanges = th?.ranges.orEmpty()
+        val titleExact = th?.exact == true
+        val titlePrefix = th?.prefix == true
 
         // 別名(当たったものだけ)
         var aliasExact = false
         var aliasPrefix = false
         val aliasHits = ArrayList<MarkedText>()
         for (a in aliasesBySong[song.id].orEmpty()) {
-            val an = normWithMap(a)
-            val r = matchRanges(an, q)
-            if (r.isEmpty()) continue
-            if (isExact(an, q)) aliasExact = true
-            if (isPrefix(an, q)) aliasPrefix = true
-            aliasHits += MarkedText(a, r)
+            val h = hitOf(a, q, blank) ?: continue
+            if (h.exact) aliasExact = true
+            if (h.prefix) aliasPrefix = true
+            aliasHits += MarkedText(a, h.ranges)
         }
 
         // 表示作者
-        val dn = normWithMap(song.displayAuthor)
-        val dispRanges = matchRanges(dn, q)
-        val dispExact = isExact(dn, q)
-        val dispPrefix = isPrefix(dn, q)
+        val dh = hitOf(song.displayAuthor, q, blank)
+        val dispRanges = dh?.ranges.orEmpty()
+        val dispExact = dh?.exact == true
+        val dispPrefix = dh?.prefix == true
 
         // 作者: 役割ごとに1行(同じ作者が作曲・歌唱なら2行)
         var exactRoleCount = 0

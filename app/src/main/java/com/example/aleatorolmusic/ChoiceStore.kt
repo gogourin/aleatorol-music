@@ -80,3 +80,11 @@ fun addChoice(context: Context, key: String, text: String): AddChoiceResult {
     saveChoices(context, key, current + text.trim())
     return AddChoiceResult.Added
 }
+
+// 選択肢を1つ消す(尋常ならざるモードの設定から。SettingsSection.kt)。
+// 消しても、DBで使われている役割・関連性と、最初から入れておく選択肢は、次に修正画面を開いたときに戻ってくる(mergeUsedChoices)
+fun removeChoice(context: Context, key: String, text: String) {
+    val current = loadChoices(context, key)
+    val next = current.filter { it != text }
+    if (next.size != current.size) saveChoices(context, key, next)
+}

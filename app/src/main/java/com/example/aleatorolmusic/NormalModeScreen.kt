@@ -11,6 +11,7 @@ package com.example.aleatorolmusic
   A の出やすさ(0 以上の整数)
   (少し間)
   B の中身・B の出やすさ
+  (A・B それぞれの下に[A を簡単に書く]。欄を書くだけで式を作る。SimpleBagPanel.kt・SimpleBag.kt。第7節)
   通知設定(皆無 / なし / 曲名と作者のみ / 曲名と作者と歌詞 / ありとあらゆるもの(デバッグ用))
     … 楽曲情報編集の「音量」と同じ、丸いボタン(ラジオボタン)で1つ選ぶ
   デバッグ用の表示とボタン(オフロードの状態・無音の記録・交互モード。いずれ消す)
@@ -212,6 +213,13 @@ private fun BagSlotFields(slot: MainSlot, bag: MainBag) {
         },
         keyboardType = KeyboardType.Number
     )
+    // 「簡単に書く」(欄を書くだけで式を作る。SimpleBagPanel.kt。開発者の依頼 2026-12-15)
+    var simpleOpen by remember(slot) { mutableStateOf(false) }
+    if (simpleOpen) {
+        SimpleBagPanel(slot, bag.text, onClose = { simpleOpen = false })
+    } else {
+        AppButton("${slot.label} を簡単に書く", { simpleOpen = true }, compact = true, modifier = Modifier.padding(top = 8.dp))
+    }
 }
 
 /**

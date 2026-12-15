@@ -201,7 +201,7 @@ class PlayerConnection(private val context: Context) {
     // この1曲を流す(本体の playSearch。始まるとシャッフル再生は一時停止される)。
     // 流せなかった(曲が無い・ファイルの場所が分からない)ら onFail を呼ぶ
     // noRecord = true: 楽曲情報修正画面からの試し聴き(再生履歴・アツさ・再生回数に何も残さない。仮決定 2026-12-15)
-    fun playSong(songId: Long, onFail: () -> Unit, noRecord: Boolean = false) {
+    fun playSong(songId: Long, noRecord: Boolean = false, onFail: () -> Unit) {   // onFail を最後に(呼ぶ側が { } で書けるように)
         val c = controller ?: return
         val args = Bundle().apply {
             putLong(PLAYBACK_ARG_SONG_ID, songId)

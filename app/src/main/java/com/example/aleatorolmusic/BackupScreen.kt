@@ -1,6 +1,7 @@
 package com.example.aleatorolmusic
 /*
 尋常ならざるモードの画面(仮)。
+・設定(一番上。SettingsSection.kt)
 ・DBのバックアップの書き出し・戻す
 ・DBにない曲を入力へ吐き出す(置き場にあるのに、DBの曲から指されていないファイルを、入力フォルダへ戻す)
   中身は Registrar.kt の scanOrphans / releaseOrphans。
@@ -181,6 +182,10 @@ Column(
         .padding(contentPadding)                 // その内側に余白
         .padding(16.dp)
 ) {
+        // ---- 設定(SettingsSection.kt。見た目は仮) ----
+        SettingsSection()
+        Text("\n尋常ならざる操作")
+
         Button(onClick = { exportLauncher.launch(backupFileName()) }) { Text("バックアップを書き出す") }
         Button(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("バックアップから戻す") }
         Text(message)

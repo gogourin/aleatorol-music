@@ -5,7 +5,9 @@ package com.example.aleatorolmusic
 
 画面の流れ:
   ① 対象のフォルダ(入力の中から1つ。下のフォルダも全部見る)
-  ② ルール(曲度・カバー・歌詞・コンテンツの個数ごとの関係性・■もタグも無いとき・追加の作者)
+  ② ルール(曲度・カバー・歌詞・コンテンツの個数ごとの関係性・■もタグも無いとき・追加の作者・追加のコンテンツ)
+     追加の作者・コンテンツは、修正画面の作者行と同じく「名前を書いて🔍 → 候補から選ぶ」(2026-12-23。
+     前は名前の欄をダイアログの中に置いていた)。選んだあとで役割・関係性を選ぶ
   ③ [下見] … 何も変えずに、1曲ずつ「登録する/出力へ送る(理由)」を出す
   ④ [実行] … 1曲ずつ登録する。進み具合と[中断]。実行中は画面を消さない(keepScreenOn)
   ⑤ 結果   … 登録した曲数、出力へ送った曲数(理由ごと)、入力に残った曲
@@ -30,7 +32,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -40,6 +45,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -74,12 +80,12 @@ private data class RunState(
 private sealed class BatchDialog {
     /** 関係性を選ぶ(many = true なら「2個以上」の欄) */
     class Relation(val many: Boolean) : BatchDialog()
-    /** 追加の作者を探す */
-    object AuthorSearch : BatchDialog()
+    /** 追加の作者の候補(🔍で探した結果。修正画面と同じ AuthorSearchDialog で選ぶ) */
+    class AuthorCandidates(val list: List<ArtistCandidate>) : BatchDialog()
     /** 選んだ作者の役割を選ぶ */
     class Role(val candidate: ArtistCandidate) : BatchDialog()
-    /** 追加のコンテンツを探す */
-    object ContentSearch : BatchDialog()
+    /** 追加のコンテンツの候補(🔍で探した結果) */
+    class ContentCandidates(val list: List<ArtistCandidate>) : BatchDialog()
     /** 選んだコンテンツの関係性を選ぶ(candidate.artistId にコンテンツのIDが入っている) */
     class ContentRelation(val candidate: ArtistCandidate) : BatchDialog()
 }
@@ -107,6 +113,11 @@ fun BatchImportScreen(
     var cancelRequested by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     var dialog by remember { mutableStateOf<BatchDialog?>(null) }
+    // 追加の作者・コンテンツを探す欄(修正画面・情報追加モードの作者行・コンテンツ行と同じ: 名前を書いて🔍)
+    var authorQuery by remember { mutableStateOf("") }
+    var authorNote by remember { mutableStateOf<String?>(null) }    // 🔍の結果のお知らせ(見つからない など)
+    var contentQuery by remember { mutableStateOf("") }
+    var contentNote by remember { mutableStateOf<String?>(null) }
     var orphans by remember { mutableStateOf<OrphanScan?>(null) }       // 開いたときに見つかった、DB にない曲
     var relationChoices by remember { mutableStateOf<List<String>>(emptyList()) }
     var roleChoices by remember { mutableStateOf<List<String>>(emptyList()) }
@@ -369,7 +380,28 @@ fun BatchImportScreen(
                         }, enabled = !locked, red = true, compact = true)
                     }
                 }
-                AppButton("作者を足す", { dialog = BatchDialog.AuthorSearch }, enabled = !locked)
+                // 名前を書いて🔍(修正画面の作者行と同じ並べ方。AuthorSearch.kt の searchArtistCandidates)
+                SearchLine(authorQuery, { authorQuery = it; authorNote = null }, enabled = !locked) {
+                    if (normalizeName(authorQuery) == normalizeName(UNKNOWN_ARTIST_NAME)) {
+                        authorNote = "「不明」は追加の作者にできません"
+                        return@SearchLine
+                    }
+                    val q = authorQuery
+                    scope.launch {
+                        val found = withContext(Dispatchers.IO) {
+                            searchArtistCandidates(db, q, emptyList())
+                                .filter { it.artistId != UNKNOWN_ARTIST_ID }   // 「不明」は追加の作者にしない
+                                .take(CANDIDATE_LIMIT)
+                        }
+                        if (found.isEmpty()) {
+                            authorNote = "見つかりませんでした(一括取り込みでは新しい作者は作れません。修正画面で作ってから選んでください)"
+                        } else {
+                            authorNote = null
+                            dialog = BatchDialog.AuthorCandidates(found)
+                        }
+                    }
+                }
+                authorNote?.let { Text(it, color = AppColors.DarkWhite, fontSize = 12.sp) }
             }
         }
         item {
@@ -396,7 +428,22 @@ fun BatchImportScreen(
                         }, enabled = !locked, red = true, compact = true)
                     }
                 }
-                AppButton("コンテンツを足す", { dialog = BatchDialog.ContentSearch }, enabled = !locked)
+                // 名前を書いて🔍(修正画面のコンテンツ行と同じ並べ方。全コンテンツの索引から名前の近いもの)
+                SearchLine(contentQuery, { contentQuery = it; contentNote = null }, enabled = !locked) {
+                    val q = contentQuery
+                    scope.launch {
+                        val found = withContext(Dispatchers.IO) {
+                            rankContentCandidates(q, emptyList(), loadContentIndex(db)).take(CANDIDATE_LIMIT)
+                        }
+                        if (found.isEmpty()) {
+                            contentNote = "見つかりませんでした(一括取り込みでは新しいコンテンツは作れません。修正画面で作ってから選んでください)"
+                        } else {
+                            contentNote = null
+                            dialog = BatchDialog.ContentCandidates(found)
+                        }
+                    }
+                }
+                contentNote?.let { Text(it, color = AppColors.DarkWhite, fontSize = 12.sp) }
             }
         }
 
@@ -502,28 +549,31 @@ fun BatchImportScreen(
             },
             onCancel = { dialog = null }
         )
-        BatchDialog.AuthorSearch -> NameSearchDialog(
-            title = "作者を探す",
-            search = { text ->
-                withContext(Dispatchers.IO) {
-                    searchArtistCandidates(db, text, emptyList())
-                        .filter { it.artistId != UNKNOWN_ARTIST_ID }   // 「不明」は追加の作者にしない
-                        .take(CANDIDATE_LIMIT)
-                }
+        // 🔍の候補(修正画面と同じダイアログ。1つだけ選ぶ。新規作成さんは出さない)。決定のあと、役割・関係性を選ぶ
+        is BatchDialog.AuthorCandidates -> AuthorSearchDialog(
+            candidates = d.list,
+            initialIds = emptySet(),
+            initialNew = false,
+            onConfirm = { _, picked ->
+                dialog = picked.firstOrNull()?.let { BatchDialog.Role(it) }
+                if (picked.isNotEmpty()) authorQuery = ""
             },
-            onPick = { c -> dialog = BatchDialog.Role(c) },
-            onCancel = { dialog = null }
+            onDismiss = { dialog = null },
+            multi = false,
+            allowNew = false
         )
-        BatchDialog.ContentSearch -> NameSearchDialog(
-            title = "コンテンツを探す",
-            search = { text ->
-                withContext(Dispatchers.IO) {
-                    // 修正画面の🔍と同じ並べ方(全コンテンツの索引を作って、名前の近いものから)
-                    rankContentCandidates(text, emptyList(), loadContentIndex(db)).take(CANDIDATE_LIMIT)
-                }
+        is BatchDialog.ContentCandidates -> AuthorSearchDialog(
+            candidates = d.list,
+            initialIds = emptySet(),
+            initialNew = false,
+            onConfirm = { _, picked ->
+                dialog = picked.firstOrNull()?.let { BatchDialog.ContentRelation(it) }
+                if (picked.isNotEmpty()) contentQuery = ""
             },
-            onPick = { c -> dialog = BatchDialog.ContentRelation(c) },
-            onCancel = { dialog = null }
+            onDismiss = { dialog = null },
+            title = "コンテンツの候補",
+            multi = false,
+            allowNew = false
         )
         is BatchDialog.ContentRelation -> {
             fun pick(relation: String) {
@@ -647,43 +697,20 @@ private fun <T> PickDialog(
 }
 
 /**
- * 既存の作者・コンテンツを名前で探して1つ選ぶダイアログ(新しく作ることはできない)。
- * search に、入力した文字から候補を探す処理を渡す(作者用・コンテンツ用で違う)。
- * コンテンツの候補も ArtistCandidate を流用している(artistId の欄にコンテンツのIDが入る)
+ * 名前の欄と🔍(修正画面・情報追加モードの作者行・コンテンツ行と同じ形。SongEditAuthors.kt の LinkRowView)。
+ * 欄はダイアログの中ではなく画面に置く。🔍を押すと onSearch(候補は AuthorSearchDialog で出す)。
+ * 空欄のまま🔍も押せる(修正画面と同じ。作者なら、空欄名義の作者が先に出る)
  */
 @Composable
-private fun NameSearchDialog(
-    title: String,
-    search: suspend (String) -> List<ArtistCandidate>,
-    onPick: (ArtistCandidate) -> Unit,
-    onCancel: () -> Unit
-) {
-    val scope = rememberCoroutineScope()
-    var text by remember { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<ArtistCandidate>?>(null) }
-    AlertDialog(
-        onDismissRequest = onCancel,
-        containerColor = AppColors.Black,
-        title = { Text(title, color = AppColors.White) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EditTextField(value = text, onValueChange = { text = it }, severity = null)
-                AppButton("探す", {
-                    scope.launch { results = search(text) }
-                }, enabled = !isBlankName(text))
-                Column(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState())) {
-                    val r = results
-                    if (r != null && r.isEmpty()) Text("見つかりません", color = AppColors.DarkWhite)
-                    for (c in r.orEmpty()) {
-                        Text(
-                            c.names.joinToString(" / ") + "(ID ${c.artistId}・${c.songCount}曲)",
-                            color = AppColors.White,
-                            modifier = Modifier.fillMaxWidth().clickable { onPick(c) }.padding(vertical = 10.dp)
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = { AppButton("キャンセル", onCancel) }
-    )
+private fun SearchLine(value: String, onChange: (String) -> Unit, enabled: Boolean, onSearch: () -> Unit) {
+    Row(
+        Modifier.padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        EditTextField(value = value, onValueChange = onChange, severity = null, modifier = Modifier.weight(1f))
+        AppButtonFrame(onSearch, Modifier, enabled = enabled, red = false, compact = true) {
+            Icon(Icons.Default.Search, contentDescription = "候補を探す", tint = AppColors.White)
+        }
+    }
 }

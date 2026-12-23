@@ -370,7 +370,8 @@ fun AuthorSearchDialog(
     onDismiss: () -> Unit,
     title: String = "作者の候補",                       // コンテンツのときは「コンテンツの候補」
     newDetail: String = "保存時に新しい作者を作ります",
-    multi: Boolean = true                               // false なら1人しか選べない(分割先の選択用)
+    multi: Boolean = true,                              // false なら1人しか選べない(分割先の選択用・一括取り込み)
+    allowNew: Boolean = true                            // false なら新規作成さんを出さない(一括取り込み。既存の作者・コンテンツだけ選べる)
 ) {
     var ids by remember { mutableStateOf(initialIds.filter { id -> candidates.any { it.artistId == id } }.toSet()) }
     var newSel by remember { mutableStateOf(initialNew) }
@@ -386,12 +387,14 @@ fun AuthorSearchDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                CandidateBox(
-                    title = NEW_ARTIST_LABEL,
-                    detail = newDetail,
-                    selected = newSel,
-                    onClick = { newSel = true; ids = emptySet() }
-                )
+                if (allowNew) {
+                    CandidateBox(
+                        title = NEW_ARTIST_LABEL,
+                        detail = newDetail,
+                        selected = newSel,
+                        onClick = { newSel = true; ids = emptySet() }
+                    )
+                }
                 candidates.forEach { c ->
                     CandidateBox(
                         title = c.names.joinToString(" / ") { if (it.isEmpty()) "(空欄)" else it },
